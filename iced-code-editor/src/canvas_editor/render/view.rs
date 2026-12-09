@@ -418,7 +418,7 @@ impl CodeEditor {
         let line_content = self.buffer.line(line);
         let cols = (0, self.buffer.line_len(line));
         let mut code = Row::new();
-        for run in self.line_runs(line, Some(spans.as_slice()), cols) {
+        for run in self.line_runs(line, Some(spans.as_slice()), cols, None) {
             let (content, color) = match run {
                 LineRun::Text { start, end, color } => {
                     let (start_byte, end_byte) =
@@ -434,6 +434,7 @@ impl CodeEditor {
                     (content, color)
                 }
                 LineRun::Virtual(item) => (item.text.clone(), item.color),
+                LineRun::Preedit(_) => continue,
             };
             // Unicode headers need the same fallback as the canvas text layer.
             let span_font =
@@ -706,12 +707,15 @@ impl CodeEditor {
             // wrapping is enabled (the default), especially after every edit in
             // a large file.
             let max_content_width = self.max_content_width();
+            // A composition can temporarily create a scrollbar. Keep the
+            // editor in the same layout node so its widget state survives.
+            let column = Column::new().push(editor_container);
             if let Some(h_scrollbar) =
                 self.create_horizontal_scrollbar(max_content_width)
             {
-                Column::new().push(editor_container).push(h_scrollbar).into()
+                column.push(h_scrollbar).into()
             } else {
-                editor_container.into()
+                column.into()
             }
         };
 

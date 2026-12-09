@@ -11,9 +11,7 @@ use super::text::{RenderContext, calculate_segment_geometry};
 use super::wrapping::{VisualLine, WrappingCalculator};
 use crate::canvas_editor::features::vim::VimMode;
 use crate::canvas_editor::features::{bracket_match, search};
-use crate::canvas_editor::{
-    CodeEditor, measure_char_width, measure_text_width,
-};
+use crate::canvas_editor::{CodeEditor, measure_char_width};
 
 impl CodeEditor {
     /// Draws the background highlight for the current line.
@@ -418,165 +416,42 @@ impl CodeEditor {
         frame: &mut canvas::Frame,
         ctx: &RenderContext,
     ) {
-        // Cursor drawing logic (only when the editor has focus)
-        // -------------------------------------------------------------------------
-        // Core notes:
-        // 1. Choose the drawing path based on whether IME preedit is present.
-        // 2. Require both `is_focused()` (Iced focus) and `has_canvas_focus()` (internal focus)
-        //    so the cursor is drawn only in the active editor, avoiding multiple cursors.
-        // 3. Use `WrappingCalculator` to map logical (line, col) to visual (x, y)
-        //    for correct cursor positioning with line wrapping.
-        // -------------------------------------------------------------------------
-        if self.show_cursor
-            && self.cursor_visible
-            && self.has_focus()
-            && self.ime_preedit.is_some()
-        {
-            // [Branch A] IME preedit rendering mode
-            // ---------------------------------------------------------------------
-            // When the user is composing with an IME (e.g. pinyin before commit),
-            // draw a preedit region instead of the normal caret, including:
-            // - preedit background (highlighting the composing text)
-            // - preedit text content (preedit.content)
-            // - preedit selection (underline or selection background)
-            // - preedit caret
-            // ---------------------------------------------------------------------
-            if let Some(cursor_visual) = WrappingCalculator::logical_to_visual(
-                ctx.visual_lines,
-                self.cursors.primary_position().0,
-                self.cursors.primary_position().1,
-            ) {
-                let vl = &ctx.visual_lines[cursor_visual];
-                let line_content = self.buffer.line(vl.logical_line);
+        if !self.show_cursor || !self.cursor_visible || !self.has_focus() {
+            return;
+        }
 
-                // Compute the preedit region start X
-                // Use calculate_segment_geometry to ensure correct CJK width handling
-                let (cursor_x_content, _) = calculate_segment_geometry(
-                    line_content,
-                    vl.start_col,
-                    self.cursors.primary_position().1,
-                    self.cursors.primary_position().1,
-                    ctx.gutter_width + 5.0,
-                    ctx.full_char_width,
-                    ctx.char_width,
-                    &self.virtual_text_widths(vl.logical_line),
+        if let Some(((line, col), preedit)) = self.active_ime_preedit() {
+            if let Some(range) = &preedit.selection
+                && let Some(row) = WrappingCalculator::logical_to_visual(
+                    ctx.visual_lines,
+                    line,
+                    col,
+                )
+            {
+                let start_x = self.caret_content_x(&ctx.visual_lines[row], col)
+                    - ctx.horizontal_scroll_offset;
+                let offset =
+                    self.measure_text_width(&preedit.content[..range.end]);
+                frame.fill_rectangle(
+                    Point::new(
+                        start_x + offset,
+                        row as f32 * ctx.line_height + 2.0,
+                    ),
+                    Size::new(2.0, ctx.line_height - 4.0),
+                    self.style.text_color,
                 );
-                let cursor_x = cursor_x_content - ctx.horizontal_scroll_offset;
-                let cursor_y = cursor_visual as f32 * ctx.line_height;
-
-                if let Some(preedit) = self.ime_preedit.as_ref() {
-                    let preedit_width = measure_text_width(
-                        &preedit.content,
-                        ctx.full_char_width,
-                        ctx.char_width,
-                    );
-
-                    // 1. Draw preedit background (light translucent)
-                    // This indicates the text is not committed yet
-                    frame.fill_rectangle(
-                        Point::new(cursor_x, cursor_y + 2.0),
-                        Size::new(preedit_width, ctx.line_height - 4.0),
-                        self.style.ime_preedit_background_color,
-                    );
-
-                    // 2. Draw preedit selection (if any)
-                    // IME may mark a selection inside preedit text (e.g. segmentation)
-                    // The range uses UTF-8 byte indices, so slices must be safe
-                    if let Some(range) = preedit.selection.as_ref()
-                        && range.start != range.end
-                    {
-                        // Validate indices before slicing to prevent panic
-                        if let Some((start, end)) = validate_selection_indices(
-                            &preedit.content,
-                            range.start,
-                            range.end,
-                        ) {
-                            let selected_prefix = &preedit.content[..start];
-                            let selected_text = &preedit.content[start..end];
-
-                            let selection_x = cursor_x
-                                + measure_text_width(
-                                    selected_prefix,
-                                    ctx.full_char_width,
-                                    ctx.char_width,
-                                );
-                            let selection_w = measure_text_width(
-                                selected_text,
-                                ctx.full_char_width,
-                                ctx.char_width,
-                            );
-
-                            frame.fill_rectangle(
-                                Point::new(selection_x, cursor_y + 2.0),
-                                Size::new(selection_w, ctx.line_height - 4.0),
-                                self.style.selection_color,
-                            );
-                        }
-                    }
-
-                    // 3. Draw preedit text itself
-                    // Use the same bounded layout and Unicode font fallback
-                    // as committed text. The default canvas text width is
-                    // infinite, which can overflow cosmic-text's glyph cache.
-                    super::text::draw_text_runs(
-                        frame,
-                        &preedit.content,
-                        Point::new(cursor_x, cursor_y + 2.0),
-                        self.style.text_color,
-                        ctx,
-                    );
-
-                    // 4. Draw bottom underline (IME state indicator)
-                    frame.fill_rectangle(
-                        Point::new(cursor_x, cursor_y + ctx.line_height - 3.0),
-                        Size::new(preedit_width, 1.0),
-                        self.style.text_color,
-                    );
-
-                    // 5. Draw preedit caret
-                    // If IME provides a caret position (usually selection end), draw a thin bar
-                    if let Some(range) = preedit.selection.as_ref() {
-                        let caret_end = range.end.min(preedit.content.len());
-
-                        // Validate caret position to avoid panic on invalid UTF-8 boundary
-                        if caret_end <= preedit.content.len()
-                            && preedit.content.is_char_boundary(caret_end)
-                        {
-                            let caret_prefix = &preedit.content[..caret_end];
-                            let caret_x = cursor_x
-                                + measure_text_width(
-                                    caret_prefix,
-                                    ctx.full_char_width,
-                                    ctx.char_width,
-                                );
-
-                            frame.fill_rectangle(
-                                Point::new(caret_x, cursor_y + 2.0),
-                                Size::new(2.0, ctx.line_height - 4.0),
-                                self.style.text_color,
-                            );
-                        }
-                    }
-                }
             }
-        } else if self.show_cursor && self.cursor_visible && self.has_focus() {
-            // [Branch B] Normal caret rendering mode
-            // ---------------------------------------------------------------------
-            // Vim mode is single-cursor and Visual selections use an inclusive
-            // active position that differs from the editor's half-open cursor.
-            // Standard editing continues to render every cursor in the set.
-            // ---------------------------------------------------------------------
-            if self.vim_enabled {
-                let position = self
-                    .vim_state
-                    .visual_positions()
-                    .map(|(_, active)| active)
-                    .unwrap_or_else(|| self.cursors.primary_position());
-                self.draw_single_caret(frame, ctx, position);
-            } else {
-                for cursor in self.cursors.iter() {
-                    self.draw_single_caret(frame, ctx, cursor.position);
-                }
+        } else if self.vim_enabled {
+            // Vim visual selections use an inclusive active position.
+            let position = self
+                .vim_state
+                .visual_positions()
+                .map(|(_, active)| active)
+                .unwrap_or_else(|| self.cursors.primary_position());
+            self.draw_single_caret(frame, ctx, position);
+        } else {
+            for cursor in self.cursors.iter() {
+                self.draw_single_caret(frame, ctx, cursor.position);
             }
         }
     }
@@ -742,41 +617,6 @@ impl CodeEditor {
     }
 }
 
-/// Validates that the selection indices fall on valid UTF-8 character boundaries
-/// to prevent panics during string slicing.
-///
-/// # Arguments
-///
-/// * `content` - The string content to check against
-/// * `start` - The start byte index
-/// * `end` - The end byte index
-///
-/// # Returns
-///
-/// `Some((start, end))` if indices are valid, `None` otherwise.
-fn validate_selection_indices(
-    content: &str,
-    start: usize,
-    end: usize,
-) -> Option<(usize, usize)> {
-    let len = content.len();
-    // Clamp indices to content length
-    let start = start.min(len);
-    let end = end.min(len);
-
-    // Ensure start is not greater than end
-    if start > end {
-        return None;
-    }
-
-    // Verify that indices fall on valid UTF-8 character boundaries
-    if content.is_char_boundary(start) && content.is_char_boundary(end) {
-        Some((start, end))
-    } else {
-        None
-    }
-}
-
 /// Lists the visual-line segments covered by a selection.
 ///
 /// Each item is a visual line index paired with the column range to fill on
@@ -934,31 +774,5 @@ mod tests {
             Ordering::Equal
         );
         assert!(size.width > 2.0);
-    }
-
-    #[test]
-    fn test_validate_selection_indices() {
-        // Test valid ASCII indices
-        let content = "Hello";
-        assert_eq!(validate_selection_indices(content, 0, 5), Some((0, 5)));
-        assert_eq!(validate_selection_indices(content, 1, 3), Some((1, 3)));
-
-        // Test valid multi-byte indices (Chinese "你好")
-        // "你" is 3 bytes (0-3), "好" is 3 bytes (3-6)
-        let content = "你好";
-        assert_eq!(validate_selection_indices(content, 0, 6), Some((0, 6)));
-        assert_eq!(validate_selection_indices(content, 0, 3), Some((0, 3)));
-        assert_eq!(validate_selection_indices(content, 3, 6), Some((3, 6)));
-
-        // Test invalid indices (splitting multi-byte char)
-        assert_eq!(validate_selection_indices(content, 1, 3), None); // Split first char
-        assert_eq!(validate_selection_indices(content, 0, 4), None); // Split second char
-
-        // Test out of bounds (should be clamped if on boundary, but here len is 6)
-        // If we pass start=0, end=100 -> clamped to 0, 6. 6 is boundary.
-        assert_eq!(validate_selection_indices(content, 0, 100), Some((0, 6)));
-
-        // Test inverted range
-        assert_eq!(validate_selection_indices(content, 3, 0), None);
     }
 }

@@ -47,6 +47,13 @@ impl canvas::Program<Message> for CodeEditor {
         // for content that doesn't overflow vertically — see issue #26).
         self.last_canvas_width.set(bounds.width);
 
+        let ime_position =
+            self.active_ime_preedit().map(|(position, _)| position);
+        if self.ime_drawn_position.replace(ime_position) != ime_position {
+            self.content_cache.clear();
+            self.overlay_cache.clear();
+        }
+
         let visual_lines: Rc<Vec<VisualLine>> =
             self.visual_lines_cached(bounds.width);
 
@@ -74,9 +81,17 @@ impl canvas::Program<Message> for CodeEditor {
                 (first_visible_line, last_visible_line)
             };
 
+        let gutter_width = self.gutter_width();
+        let code_clip = Rectangle {
+            x: gutter_width,
+            y: 0.0,
+            width: (bounds.width - gutter_width).max(0.0),
+            height: bounds.height,
+        };
+
         // Split rendering into two cached layers:
         // - content: expensive, mostly static text/gutter rendering
-        // - overlay: frequently changing highlights/cursor/IME
+        // - overlay: frequently changing highlights and carets
         //
         // This keeps selection dragging and cursor blinking smooth by avoiding
         // invalidation of the text layer on every overlay update.
@@ -104,7 +119,7 @@ impl canvas::Program<Message> for CodeEditor {
                 let ctx = RenderContext {
                     visual_lines: visual_lines_for_content.as_ref(),
                     bounds_width: bounds.width,
-                    gutter_width: self.gutter_width(),
+                    gutter_width,
                     line_height: self.line_height,
                     font_size: self.font_size,
                     full_char_width: self.full_char_width,
@@ -117,12 +132,6 @@ impl canvas::Program<Message> for CodeEditor {
                 // horizontal scrolling cannot cause text to bleed into the gutter.
                 // Note: iced renders ALL text on top of ALL geometry, so a
                 // fill_rectangle cannot mask text bleed — with_clip is required.
-                let code_clip = Rectangle {
-                    x: ctx.gutter_width,
-                    y: 0.0,
-                    width: (bounds.width - ctx.gutter_width).max(0.0),
-                    height: bounds.height,
-                };
                 frame.with_clip(code_clip, |f| {
                     // Scoped to this pass: the memo is keyed on line index
                     // alone, so it must not outlive a buffer that cannot
@@ -188,7 +197,7 @@ impl canvas::Program<Message> for CodeEditor {
                 let ctx = RenderContext {
                     visual_lines: visual_lines_for_overlay.as_ref(),
                     bounds_width: bounds.width,
-                    gutter_width: self.gutter_width(),
+                    gutter_width,
                     line_height: self.line_height,
                     font_size: self.font_size,
                     full_char_width: self.full_char_width,
@@ -217,7 +226,9 @@ impl canvas::Program<Message> for CodeEditor {
                 self.draw_selection_highlight(frame, &ctx, start_idx..end_idx);
                 self.draw_diagnostics(frame, &ctx, start_idx, end_idx);
                 self.draw_jump_link_highlight(frame, &ctx, bounds, _cursor);
-                self.draw_cursor(frame, &ctx);
+                frame.with_clip(code_clip, |frame| {
+                    self.draw_cursor(frame, &ctx)
+                });
             });
 
         vec![content_geometry, overlay_geometry]

@@ -19,7 +19,7 @@ use crate::canvas_editor::features::{
 };
 use crate::canvas_editor::virtual_text::{LineRun, VirtualText, width_between};
 use crate::canvas_editor::{
-    CodeEditor, TAB_WIDTH, measure_char_width, measure_text_width,
+    CodeEditor, ImePreedit, TAB_WIDTH, measure_char_width, measure_text_width,
 };
 
 // Keep ASCII on the configured fixed-pitch font. Unicode needs font fallback
@@ -295,6 +295,7 @@ impl CodeEditor {
         let line = visual_line.logical_line;
         let line_content = self.buffer.line(line);
         let cols = (visual_line.start_col, visual_line.end_col);
+        let preedit = self.ime_preedit_on_line(line);
         let runs = if let (Some(syntax), Some(syntax_theme)) =
             (syntax_ref, syntax_theme)
         {
@@ -306,9 +307,9 @@ impl CodeEditor {
                 syntax_theme,
                 syntax_set,
             );
-            self.line_runs(line, Some(spans.as_slice()), cols)
+            self.line_runs(line, Some(spans.as_slice()), cols, preedit)
         } else {
-            self.line_runs(line, None, cols)
+            self.line_runs(line, None, cols, preedit)
         };
 
         let mut x = ctx.gutter_width + 5.0 - ctx.horizontal_scroll_offset;
@@ -327,8 +328,56 @@ impl CodeEditor {
                 LineRun::Virtual(item) => {
                     Self::draw_virtual_text(frame, ctx, item, x, y)
                 }
+                LineRun::Preedit(preedit) => {
+                    self.draw_preedit(frame, ctx, preedit, Point::new(x, y))
+                }
             };
         }
+    }
+
+    /// Draws the composition at its inline position and returns its width.
+    fn draw_preedit(
+        &self,
+        frame: &mut canvas::Frame,
+        ctx: &RenderContext,
+        preedit: &ImePreedit,
+        position: Point,
+    ) -> f32 {
+        let width = self.measure_text_width(&preedit.content);
+        let height = ctx.line_height - 4.0;
+        frame.fill_rectangle(
+            position,
+            Size::new(width, height),
+            self.style.ime_preedit_background_color,
+        );
+
+        if let Some(range) = &preedit.selection
+            && !range.is_empty()
+        {
+            let prefix =
+                self.measure_text_width(&preedit.content[..range.start]);
+            let selection =
+                self.measure_text_width(&preedit.content[range.clone()]);
+            frame.fill_rectangle(
+                Point::new(position.x + prefix, position.y),
+                Size::new(selection, height),
+                self.style.selection_color,
+            );
+        }
+
+        draw_text_runs(
+            frame,
+            &preedit.content,
+            position,
+            self.style.text_color,
+            ctx,
+        );
+        frame.fill_rectangle(
+            Point::new(position.x, position.y + height - 1.0),
+            Size::new(width, 1.0),
+            self.style.text_color,
+        );
+        width
     }
 
     /// Draws the characters `cols` of `line_content` at `x`, expanding tabs
