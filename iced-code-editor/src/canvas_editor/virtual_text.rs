@@ -12,7 +12,7 @@ use iced::Color;
 use crate::canvas_editor::range_style::apply_range_styles;
 use crate::canvas_editor::render::text::calculate_segment_geometry;
 use crate::canvas_editor::render::wrapping::{VisualLine, WrappingCalculator};
-use crate::canvas_editor::{CodeEditor, measure_text_width};
+use crate::canvas_editor::{CodeEditor, ImePreedit, measure_text_width};
 
 /// One piece of virtual text, see [`CodeEditor::set_virtual_text`].
 #[derive(Debug, Clone, PartialEq)]
@@ -42,21 +42,40 @@ pub(crate) enum LineRun<'a> {
     },
     /// One piece of virtual text.
     Virtual(&'a VirtualText),
+    /// The active IME composition.
+    Preedit(&'a ImePreedit),
 }
 
 /// Places `virtual_text` (sorted by column) between the colored `pieces` of
 /// the columns `cols` of a line.
 ///
-/// Virtual text goes before the character at its column. The one at the end
-/// of the line goes after the last piece, on the segment reaching that end.
+/// Inline items go before the character at their column. Items at the end
+/// of the line follow the last piece, on the segment reaching that end.
+/// The composition goes before any hints at the same column.
 fn merge_virtual_text<'a>(
     pieces: Vec<(usize, usize, Color)>,
     virtual_text: &'a [VirtualText],
     line_len: usize,
     cols: (usize, usize),
+    preedit: Option<(usize, &'a ImePreedit)>,
 ) -> Vec<LineRun<'a>> {
     let column = |item: &VirtualText| item.column.min(line_len);
-    let mut next = virtual_text.partition_point(|item| column(item) < cols.0);
+    let first = virtual_text.partition_point(|item| column(item) < cols.0);
+    let visible = &virtual_text[first..];
+    let split = preedit.map_or(visible.len(), |(col, _)| {
+        visible.partition_point(|item| column(item) < col)
+    });
+    let as_run = |item| (column(item), LineRun::Virtual(item));
+    let mut inline = visible[..split]
+        .iter()
+        .map(as_run)
+        .chain(
+            preedit
+                .filter(|(col, _)| *col >= cols.0)
+                .map(|(col, preedit)| (col, LineRun::Preedit(preedit))),
+        )
+        .chain(visible[split..].iter().map(as_run))
+        .peekable();
     let mut runs = Vec::with_capacity(pieces.len());
     let push_text = |runs: &mut Vec<LineRun<'a>>, start, end, color| {
         if start < end {
@@ -65,19 +84,16 @@ fn merge_virtual_text<'a>(
     };
     for (start, end, color) in pieces {
         let mut pos = start;
-        while let Some(item) = virtual_text.get(next)
-            && column(item) < end
-        {
-            let at = column(item).max(pos);
+        while let Some((col, run)) = inline.next_if(|(col, _)| *col < end) {
+            let at = col.max(pos);
             push_text(&mut runs, pos, at, color);
-            runs.push(LineRun::Virtual(item));
+            runs.push(run);
             pos = at;
-            next += 1;
         }
         push_text(&mut runs, pos, end, color);
     }
     if cols.1 >= line_len {
-        runs.extend(virtual_text[next..].iter().map(LineRun::Virtual));
+        runs.extend(inline.map(|(_, run)| run));
     }
     runs
 }
@@ -170,12 +186,13 @@ impl CodeEditor {
     ///
     /// The canvas and the sticky-scroll headers both draw these runs, so a
     /// pinned header looks like the line it mirrors.
-    pub(crate) fn line_runs(
-        &self,
+    pub(crate) fn line_runs<'a>(
+        &'a self,
         line: usize,
         spans: Option<&[(Color, String)]>,
         cols: (usize, usize),
-    ) -> Vec<LineRun<'_>> {
+        preedit: Option<(usize, &'a ImePreedit)>,
+    ) -> Vec<LineRun<'a>> {
         let mut pieces = Vec::new();
         if let Some(spans) = spans {
             let mut char_pos = 0;
@@ -196,47 +213,64 @@ impl CodeEditor {
             self.displayed_virtual_text(line),
             self.buffer.line_len(line),
             cols,
+            preedit,
         )
     }
 
-    /// `(column, width)` of the virtual text on `line`, sorted by column, with
-    /// columns clamped to the line length.
+    /// Composition to insert into the canvas runs of this logical line.
+    pub(crate) fn ime_preedit_on_line(
+        &self,
+        line: usize,
+    ) -> Option<(usize, &ImePreedit)> {
+        let ((ime_line, col), preedit) = self.active_ime_preedit()?;
+        (ime_line == line).then_some((col, preedit))
+    }
+
+    /// `(column, width)` of the virtual text and composition on `line`, sorted
+    /// by column, with hint columns clamped to the line length.
     pub(crate) fn virtual_text_widths(&self, line: usize) -> Vec<(usize, f32)> {
         let items = self.displayed_virtual_text(line);
-        if items.is_empty() {
-            return Vec::new();
+        let mut widths = Vec::new();
+        if !items.is_empty() {
+            let len = self.buffer.line_len(line);
+            widths.extend(items.iter().map(|item| {
+                (item.column.min(len), self.measure_text_width(&item.text))
+            }));
         }
-        let len = self.buffer.line_len(line);
-        items
-            .iter()
-            .map(|item| {
-                (
-                    item.column.min(len),
-                    measure_text_width(
-                        &item.text,
-                        self.full_char_width,
-                        self.char_width,
-                    ),
-                )
-            })
-            .collect()
+        if let Some((col, preedit)) = self.ime_preedit_on_line(line) {
+            let index = widths.partition_point(|&(hint_col, _)| hint_col < col);
+            widths.insert(
+                index,
+                (col, self.measure_text_width(&preedit.content)),
+            );
+        }
+        widths
     }
 
     /// The wrapping calculator for the current settings and virtual text.
     pub(crate) fn wrapping_calculator(&self) -> WrappingCalculator {
-        let virtual_text = self
+        let mut virtual_text = self
             .virtual_text
             .by_line
             .keys()
             .map(|&line| (line, self.virtual_text_widths(line)))
-            .collect();
+            .collect::<HashMap<_, _>>();
+        if let Some(((line, _), _)) = self.active_ime_preedit() {
+            virtual_text
+                .entry(line)
+                .or_insert_with(|| self.virtual_text_widths(line));
+        }
+        self.wrapping_settings().with_virtual_text(virtual_text)
+    }
+
+    /// Builds a calculator before adding widths for the lines being wrapped.
+    pub(crate) fn wrapping_settings(&self) -> WrappingCalculator {
         WrappingCalculator::new(
             self.wrap_enabled,
             self.wrap_column,
             self.full_char_width,
             self.char_width,
         )
-        .with_virtual_text(virtual_text)
     }
 
     /// X of the cursor at `col` of `visual_line`, in content space (with the
@@ -450,7 +484,7 @@ mod tests {
         let pieces = vec![(0, 4, RED)];
 
         assert_eq!(
-            merge_virtual_text(pieces, &items, 4, (0, 4)),
+            merge_virtual_text(pieces, &items, 4, (0, 4), None),
             vec![
                 text(0, 2),
                 LineRun::Virtual(&middle),
@@ -461,16 +495,16 @@ mod tests {
         // A segment that stops before the end of the line leaves the last
         // hint to the segment reaching it.
         assert_eq!(
-            merge_virtual_text(vec![(0, 2, RED)], &items, 4, (0, 2)),
+            merge_virtual_text(vec![(0, 2, RED)], &items, 4, (0, 2), None),
             vec![text(0, 2)]
         );
         assert_eq!(
-            merge_virtual_text(vec![(2, 4, RED)], &items, 4, (2, 4)),
+            merge_virtual_text(vec![(2, 4, RED)], &items, 4, (2, 4), None),
             vec![LineRun::Virtual(&middle), text(2, 4), LineRun::Virtual(&end),]
         );
         // An empty line only has its hints.
         assert_eq!(
-            merge_virtual_text(Vec::new(), &items[1..], 0, (0, 0)),
+            merge_virtual_text(Vec::new(), &items[1..], 0, (0, 0), None),
             vec![LineRun::Virtual(&end)]
         );
     }
@@ -489,7 +523,7 @@ mod tests {
 
         let spans = vec![(RED, "abcd".to_string())];
         assert_eq!(
-            editor.line_runs(0, Some(&spans), (0, 4)),
+            editor.line_runs(0, Some(&spans), (0, 4), None),
             vec![
                 LineRun::Text { start: 0, end: 1, color: RED },
                 LineRun::Text { start: 1, end: 3, color: BLUE },
@@ -501,7 +535,7 @@ mod tests {
         // Without syntax spans, the plain text color is the base.
         let plain = editor.style.text_color;
         assert_eq!(
-            editor.line_runs(0, None, (0, 1)),
+            editor.line_runs(0, None, (0, 1), None),
             vec![LineRun::Text { start: 0, end: 1, color: plain }]
         );
     }
@@ -521,7 +555,7 @@ mod tests {
         assert!(editor.virtual_text_widths(0).is_empty());
         assert!((editor.max_content_width() - plain_width).abs() < 0.01);
         assert_eq!(
-            editor.line_runs(0, None, (0, 5)).len(),
+            editor.line_runs(0, None, (0, 5), None).len(),
             1,
             "only the buffer text is drawn"
         );
@@ -534,7 +568,7 @@ mod tests {
         assert_eq!(editor.visual_lines_cached(800.0).len(), 2);
         assert!(
             editor
-                .line_runs(0, None, (4, 5))
+                .line_runs(0, None, (4, 5), None)
                 .contains(&LineRun::Virtual(&replaced))
         );
     }

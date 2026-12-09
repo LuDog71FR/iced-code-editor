@@ -155,14 +155,14 @@ impl CodeEditor {
             return;
         }
 
-        let line_content = self.buffer.line(visual_line.logical_line);
-        let line_width = measure_text_width(
-            line_content,
-            ctx.full_char_width,
-            ctx.char_width,
-        );
+        let line = visual_line.logical_line;
+        let preedit_width =
+            self.ime_preedit_on_line(line).map_or(0.0, |(_, preedit)| {
+                self.measure_text_width(&preedit.content)
+            });
         let x = ctx.gutter_width + 5.0 - ctx.horizontal_scroll_offset
-            + line_width
+            + self.measure_text_width(self.buffer.line(line))
+            + preedit_width
             + 6.0;
         frame.fill_text(canvas::Text {
             content: "⋯".to_string(),

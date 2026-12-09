@@ -72,7 +72,7 @@ impl CodeEditor {
         }
         self.has_canvas_focus = false;
         self.show_cursor = false;
-        self.ime_preedit = None;
+        self.clear_ime_preedit();
     }
 
     /// Resets the focus lock state.

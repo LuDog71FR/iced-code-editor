@@ -5,6 +5,32 @@ use iced::Task;
 use crate::canvas_editor::{CodeEditor, ImePreedit, Message};
 
 impl CodeEditor {
+    /// Returns the composition and its insertion point in the focused editor.
+    pub(crate) fn active_ime_preedit(
+        &self,
+    ) -> Option<((usize, usize), &ImePreedit)> {
+        let preedit = self.ime_preedit.as_ref()?;
+        (self.has_focus() && self.vim_accepts_insert_input())
+            .then(|| (self.cursors.primary_position(), preedit))
+    }
+
+    /// Removes the composition and releases any scroll space it occupied.
+    pub(crate) fn clear_ime_preedit(&mut self) {
+        if self.ime_preedit.take().is_some() {
+            self.clamp_composition_scroll();
+        }
+    }
+
+    fn clamp_composition_scroll(&mut self) {
+        if !self.wrap_enabled && self.horizontal_scroll_offset > 0.0 {
+            let max_offset = (self.max_content_width()
+                - self.last_canvas_width.get())
+            .max(0.0);
+            self.horizontal_scroll_offset =
+                self.horizontal_scroll_offset.min(max_offset);
+        }
+    }
+
     /// Handles canvas focus gained event.
     ///
     /// # Returns
@@ -28,7 +54,7 @@ impl CodeEditor {
         self.has_canvas_focus = false;
         self.focus_locked = true; // Lock focus when lost to prevent focus stealing
         self.show_cursor = false;
-        self.ime_preedit = None;
+        self.clear_ime_preedit();
         self.overlay_cache.clear();
         Task::none()
     }
@@ -41,7 +67,7 @@ impl CodeEditor {
     ///
     /// A `Task<Message>` (currently Task::none())
     pub(crate) fn handle_ime_opened_msg(&mut self) -> Task<Message> {
-        self.ime_preedit = None;
+        self.clear_ime_preedit();
         self.overlay_cache.clear();
         Task::none()
     }
@@ -57,29 +83,38 @@ impl CodeEditor {
     ///
     /// # Returns
     ///
-    /// A `Task<Message>` (currently Task::none())
+    /// A task to keep the insertion point visible as the composition grows.
     pub(crate) fn handle_ime_preedit_msg(
         &mut self,
         content: &str,
         selection: &Option<std::ops::Range<usize>>,
     ) -> Task<Message> {
         if content.is_empty() {
-            self.ime_preedit = None;
+            self.clear_ime_preedit();
         } else {
             self.ime_preedit = Some(ImePreedit {
                 content: content.to_string(),
-                // Iced's runtime also renders this preedit and slices its text
-                // directly with these byte offsets. Validate here, before the
-                // range reaches either renderer, including collapsed carets.
+                // IME selections use UTF-8 byte offsets, including collapsed
+                // carets. Validate both boundaries before drawing.
                 selection: selection
                     .as_ref()
                     .filter(|range| content.get((*range).clone()).is_some())
                     .cloned(),
             });
+            // A small document may have never emitted a scroll event. Use
+            // the real canvas width when mapping a wrapped composition.
+            self.viewport_width = self.last_canvas_width.get();
+            self.clamp_composition_scroll();
         }
 
+        self.content_cache.clear();
+        self.reset_cursor_blink();
         self.overlay_cache.clear();
-        Task::none()
+        if self.ime_preedit.is_some() {
+            self.scroll_to_cursor()
+        } else {
+            Task::none()
+        }
     }
 
     /// Handles IME commit event.
@@ -97,17 +132,20 @@ impl CodeEditor {
         &mut self,
         text: &str,
     ) -> Task<Message> {
-        self.ime_preedit = None;
-
         if text.is_empty() || !self.vim_accepts_insert_input() {
+            self.clear_ime_preedit();
             self.overlay_cache.clear();
             return Task::none();
         }
 
+        let had_preedit = self.ime_preedit.take().is_some();
         self.ensure_grouping_started();
 
         self.paste_text(text);
         self.finish_edit_operation();
+        if had_preedit {
+            self.clamp_composition_scroll();
+        }
         self.scroll_to_cursor()
     }
 
@@ -119,7 +157,7 @@ impl CodeEditor {
     ///
     /// A `Task<Message>` (currently Task::none())
     pub(crate) fn handle_ime_closed_msg(&mut self) -> Task<Message> {
-        self.ime_preedit = None;
+        self.clear_ime_preedit();
         self.overlay_cache.clear();
         Task::none()
     }
@@ -128,6 +166,131 @@ impl CodeEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_ime_preedit_moves_the_rendered_suffix_until_cancelled()
+    -> Result<(), &'static str> {
+        use iced::advanced::graphics::geometry::Renderer as _;
+        use iced::advanced::renderer::{Headless, Renderer as _};
+        use iced::{Color, Rectangle, Size, Theme};
+
+        let mut renderer =
+            iced::futures::executor::block_on(iced::Renderer::new(
+                iced::Font::DEFAULT,
+                iced::Pixels(13.0),
+                Some("tiny-skia"),
+            ))
+            .ok_or("renderer unavailable")?;
+        let source = "前后suffix";
+        let mut editor = CodeEditor::new(source, "txt");
+        editor.focus_for_test();
+        editor.show_cursor = true;
+        editor.cursors.set_single((0, 2));
+        editor.set_range_styles(
+            "suffix",
+            vec![crate::RangeStyle {
+                line: 0,
+                start: 2,
+                end: 8,
+                color: Color::from_rgb(1.0, 0.0, 1.0),
+            }],
+        );
+        let mut suffix_x = |editor: &CodeEditor| {
+            let bounds = Rectangle::with_size(Size::new(250.0, 40.0));
+            renderer.reset(bounds);
+            for geometry in iced::widget::canvas::Program::draw(
+                editor,
+                &None,
+                &renderer,
+                &Theme::Dark,
+                bounds,
+                iced::mouse::Cursor::Unavailable,
+            ) {
+                renderer.draw_geometry(geometry);
+            }
+            renderer
+                .screenshot(Size::new(500, 80), 2.0, Color::BLACK)
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, rgba)| {
+                    rgba[0] > 150 && rgba[1] < 40 && rgba[2] > 150
+                })
+                .map(|(i, _)| (i % 500) as f32 / 2.0)
+                .reduce(f32::min)
+                .ok_or("rendered suffix missing")
+        };
+
+        let original_x = suffix_x(&editor)?;
+        for content in ["shang'xian", "上线", "上"] {
+            let _ =
+                editor.update(&Message::ImePreedit(content.to_owned(), None));
+            let expected_x = original_x + editor.measure_text_width(content);
+            assert!((suffix_x(&editor)? - expected_x).abs() <= 1.0);
+            assert_eq!(editor.content(), source);
+        }
+
+        editor.cursor_visible = false;
+        editor.overlay_cache.clear();
+        assert!(
+            (suffix_x(&editor)? - original_x - editor.measure_text_width("上"))
+                .abs()
+                <= 1.0
+        );
+        let _ = editor.update(&Message::ImePreedit(String::new(), None));
+        assert!((suffix_x(&editor)? - original_x).abs() <= 1.0);
+        assert_eq!(editor.content(), source);
+
+        let _ = editor.update(&Message::ImePreedit("ni".to_owned(), None));
+        assert!(suffix_x(&editor)? > original_x);
+        editor.lose_focus();
+        assert!((suffix_x(&editor)? - original_x).abs() <= 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_ime_preedit_releases_horizontal_scroll_space_on_close() {
+        let mut editor = CodeEditor::new("abc", "txt").with_wrap_enabled(false);
+        editor.focus_for_test();
+        let original_width = editor.max_content_width();
+        let canvas_width = original_width + editor.char_width;
+        editor.last_canvas_width.set(canvas_width);
+
+        let _ = editor.update(&Message::ImePreedit("拼音".to_owned(), None));
+        let composing_width = editor.max_content_width();
+        assert!(editor.should_show_horizontal_scrollbar(composing_width));
+        editor.horizontal_scroll_offset = composing_width - canvas_width;
+
+        let _ = editor.update(&Message::ImeClosed);
+        assert!(
+            (editor.max_content_width() - original_width).abs() < f32::EPSILON
+        );
+        assert!(editor.horizontal_scroll_offset.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_ime_preedit_rewraps_and_commit_replaces_the_temporary_space() {
+        use crate::canvas_editor::render::wrapping::WrappingCalculator;
+
+        let mut editor =
+            CodeEditor::new("abcde\nnext", "txt").with_wrap_column(Some(6));
+        editor.focus_for_test();
+        editor.cursors.set_single((0, 2));
+        assert_eq!(editor.visual_lines_cached(800.0).len(), 2);
+
+        let _ = editor.update(&Message::ImePreedit("拼音".to_owned(), None));
+        let rows = editor.visual_lines_cached(800.0);
+        assert_eq!(WrappingCalculator::logical_to_visual(&rows, 0, 2), Some(1));
+        assert_eq!(WrappingCalculator::logical_to_visual(&rows, 1, 0), Some(3));
+        assert_eq!(editor.content(), "abcde\nnext");
+
+        let _ = editor.update(&Message::ImeCommit("拼".to_owned()));
+        let rows = editor.visual_lines_cached(800.0);
+        assert_eq!(WrappingCalculator::logical_to_visual(&rows, 1, 0), Some(2));
+        assert_eq!(editor.content(), "ab拼cde\nnext");
+        let _ = editor.update(&Message::Undo);
+        assert_eq!(editor.content(), "abcde\nnext");
+        assert_eq!(editor.visual_lines_cached(800.0).len(), 2);
+    }
 
     #[test]
     fn test_ime_preedit_renders_unicode_at_hidpi() -> Result<(), &'static str> {

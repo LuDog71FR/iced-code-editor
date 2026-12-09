@@ -3,7 +3,7 @@
 //! content-width index used to size the horizontal scrollbar.
 
 use iced::Color;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use syntect::highlighting::{HighlightState, Theme};
 use syntect::parsing::{ParseState, SyntaxReference};
@@ -104,8 +104,16 @@ pub(crate) struct VisualLinesKey {
 
 pub(crate) struct VisualLinesCache {
     pub(crate) key: VisualLinesKey,
+    ime: Option<ImeWrap>,
     visual_lines: Rc<Vec<wrapping::VisualLine>>,
     buffer_line_count: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ImeWrap {
+    line: usize,
+    col: usize,
+    width_bits: u32,
 }
 
 /// Per-line widths plus a counted ordered index for O(log n) max updates.
@@ -336,8 +344,15 @@ impl CodeEditor {
         }
 
         let gutter = self.gutter_width();
-        let max_line_width =
+        let mut max_line_width =
             cache.as_ref().map_or(0.0, MaxContentWidthCache::max_width);
+        if let Some(((line, _), preedit)) = self.active_ime_preedit()
+            && let Some(&line_width) =
+                cache.as_ref().and_then(|cache| cache.line_widths.get(line))
+        {
+            max_line_width = max_line_width
+                .max(line_width + self.measure_text_width(&preedit.content));
+        }
 
         // gutter + left padding + text + right margin
         gutter + 5.0 + max_line_width + 20.0
@@ -378,9 +393,43 @@ impl CodeEditor {
         };
 
         let mut cache = self.visual_lines_cache.borrow_mut();
-        if let Some(existing) = cache.as_ref()
+        let ime = self.ime_wrap();
+        if let Some(existing) = cache.as_mut()
             && existing.key == key
         {
+            if existing.ime != ime {
+                // Rewrap just the rows touched by the composition so updates
+                // from the input method stay local in large documents.
+                let old_line = existing.ime.map(|ime| ime.line);
+                let new_line = ime
+                    .map(|ime| ime.line)
+                    .filter(|line| Some(*line) != old_line);
+                let visual_lines = Rc::make_mut(&mut existing.visual_lines);
+                for line in old_line.into_iter().chain(new_line) {
+                    let start = visual_lines
+                        .partition_point(|row| row.logical_line < line);
+                    let end = visual_lines
+                        .partition_point(|row| row.logical_line <= line);
+                    if start == end {
+                        continue;
+                    }
+                    let calculator = self
+                        .wrapping_settings()
+                        .with_virtual_text(HashMap::from([(
+                            line,
+                            self.virtual_text_widths(line),
+                        )]));
+                    let rows = calculator.calculate_visual_lines_range(
+                        &self.buffer,
+                        viewport_width,
+                        self.gutter_width(),
+                        &HashSet::new(),
+                        line..line + 1,
+                    );
+                    visual_lines.splice(start..end, rows);
+                }
+                existing.ime = ime;
+            }
             return existing.visual_lines.clone();
         }
 
@@ -396,10 +445,20 @@ impl CodeEditor {
 
         *cache = Some(VisualLinesCache {
             key,
+            ime,
             visual_lines: visual_lines.clone(),
             buffer_line_count: self.buffer.line_count(),
         });
         visual_lines
+    }
+
+    fn ime_wrap(&self) -> Option<ImeWrap> {
+        let ((line, col), preedit) = self.active_ime_preedit()?;
+        self.wrap_enabled.then(|| ImeWrap {
+            line,
+            col,
+            width_bits: self.measure_text_width(&preedit.content).to_bits(),
+        })
     }
 
     /// Rebuilds only the logical-line slice affected by the latest edit.
@@ -454,6 +513,18 @@ impl CodeEditor {
                 .min(new_line_count)
         };
 
+        let ime = self.ime_wrap();
+        if cache
+            .ime
+            .is_some_and(|ime| !(start_line..old_end_line).contains(&ime.line))
+            || ime.is_some_and(|ime| {
+                !(start_line..new_end_line).contains(&ime.line)
+            })
+        {
+            *cache_guard = None;
+            return;
+        }
+
         let prefix_end = cache
             .visual_lines
             .partition_point(|visual| visual.logical_line < start_line);
@@ -500,6 +571,7 @@ impl CodeEditor {
         }
 
         cache.key.buffer_revision = self.buffer_revision;
+        cache.ime = ime;
         cache.buffer_line_count = new_line_count;
     }
 

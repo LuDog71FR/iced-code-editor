@@ -100,7 +100,7 @@ pub use features::vim::VimMode;
 pub use range_style::RangeStyle;
 pub use render::highlighting::{SyntaxRegistrationError, register_syntaxes};
 pub use virtual_text::VirtualText;
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ImePreedit {
     pub(crate) content: String,
     pub(crate) selection: Option<Range<usize>>,
@@ -322,6 +322,8 @@ pub struct CodeEditor {
     pub(crate) font: iced::Font,
     /// IME pre-edit state (for CJK input)
     pub(crate) ime_preedit: Option<ImePreedit>,
+    /// Position of the composition in the cached canvas geometry.
+    ime_drawn_position: Cell<Option<(usize, usize)>>,
     /// Font size in pixels
     pub(crate) font_size: f32,
     /// Full character width (wide chars like CJK) in pixels
@@ -820,6 +822,7 @@ impl CodeEditor {
             last_click: Cell::new(None),
             font: iced::Font::MONOSPACE,
             ime_preedit: None,
+            ime_drawn_position: Cell::new(None),
             font_size: FONT_SIZE,
             full_char_width: CHAR_WIDTH * 2.0,
             line_height: LINE_HEIGHT,
@@ -937,6 +940,7 @@ impl CodeEditor {
         self.buffer = TextBuffer::new(content);
         self.cursors.set_single((0, 0));
         self.vim_state.reset();
+        self.ime_preedit = None;
         self.horizontal_scroll_offset = 0.0;
         self.is_dragging = false;
         self.viewport_scroll = 0.0;
