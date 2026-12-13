@@ -54,7 +54,7 @@ impl CodeEditor {
         self.update_drag_viewport(
             viewport.absolute_offset().y,
             viewport.bounds().height,
-            viewport.bounds().width,
+            viewport.content_bounds().width,
         );
         Task::none()
     }
@@ -105,7 +105,7 @@ impl CodeEditor {
         // Clear cache when viewport dimensions change significantly
         // to ensure proper redraw (e.g., window resize)
         if (self.viewport_height - new_height).abs() > 1.0
-            || (self.viewport_width - new_width).abs() > 1.0
+            || (self.viewport_width() - new_width).abs() > 1.0
             || (scroll_changed && need_rewindow)
         {
             self.cache_window_start_line = window_start;
@@ -116,7 +116,7 @@ impl CodeEditor {
         }
         self.viewport_scroll = new_scroll;
         self.viewport_height = new_height;
-        self.viewport_width = new_width;
+        self.viewport_width.set(new_width);
         self.extend_drag_selection();
     }
 
@@ -196,12 +196,12 @@ mod tests {
 
         // Apply logic similar to Message::Scrolled branch
         editor.viewport_height = height;
-        editor.viewport_width = width;
+        editor.viewport_width.set(width);
         editor.viewport_scroll = -1.0;
         let scroll_changed = (editor.viewport_scroll - scroll).abs() > 0.1;
         let need_rewindow = true;
         if (editor.viewport_height - height).abs() > 1.0
-            || (editor.viewport_width - width).abs() > 1.0
+            || (editor.viewport_width() - width).abs() > 1.0
             || (scroll_changed && need_rewindow)
         {
             editor.cache_window_start_line = window_start;
@@ -235,7 +235,7 @@ mod tests {
         editor.cache_window_start_line = window_start;
         editor.cache_window_end_line = window_end;
         editor.viewport_height = height;
-        editor.viewport_width = width;
+        editor.viewport_width.set(width);
         editor.viewport_scroll = initial_scroll;
 
         // Small scroll inside window
@@ -279,7 +279,7 @@ mod tests {
             first_visible_line.saturating_sub(margin);
         editor.cache_window_end_line = last_visible_line + margin;
         editor.viewport_height = height;
-        editor.viewport_width = width;
+        editor.viewport_width.set(width);
         editor.viewport_scroll = initial_scroll;
 
         // Large scroll beyond window boundary

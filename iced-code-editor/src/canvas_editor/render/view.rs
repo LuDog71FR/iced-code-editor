@@ -106,7 +106,7 @@ impl CodeEditor {
     fn calculate_canvas_height(&self) -> (Rc<Vec<wrapping::VisualLine>>, f32) {
         // Reuse memoized visual lines so view layout (canvas height + IME cursor rect)
         // does not trigger repeated wrapping computation.
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
         let total_visual_lines = visual_lines.len();
         let content_height = total_visual_lines as f32 * self.line_height;
 
@@ -160,12 +160,7 @@ impl CodeEditor {
 
     /// Decides whether the horizontal scrollbar should be shown: wrap must be
     /// disabled, and the widest line must not fit in the real, last-observed
-    /// canvas width (`last_canvas_width`, refreshed every `draw()` call).
-    ///
-    /// This intentionally does not use `viewport_width`, which is only
-    /// corrected via vertical-scroll notifications and can stay stuck at its
-    /// default for content that never overflows vertically — e.g. right after
-    /// [`CodeEditor::reset`] loads a short file with a very wide line (issue #26).
+    /// canvas width, even for short documents that never scroll (issue #26).
     ///
     /// # Arguments
     ///
@@ -178,7 +173,7 @@ impl CodeEditor {
         &self,
         max_content_width: f32,
     ) -> bool {
-        !self.wrap_enabled && max_content_width > self.last_canvas_width.get()
+        !self.wrap_enabled && max_content_width > self.viewport_width()
     }
 
     /// Creates the horizontal scrollbar element when wrap is disabled and content overflows.
@@ -896,8 +891,7 @@ mod tests {
             ),
         ] {
             editor.viewport_scroll = scroll;
-            let visual_lines =
-                editor.visual_lines_cached(editor.viewport_width);
+            let visual_lines = editor.visual_lines();
             assert_eq!(
                 editor.create_sticky_scroll_layer(&visual_lines).is_some(),
                 scroll > 0.0,
@@ -966,10 +960,10 @@ mod tests {
         // Regression test for issue #26: a prior real `draw()` call already
         // recorded the true (narrow) canvas width before `reset()` swaps in
         // wide content that never overflows vertically. The decision must use
-        // that observed width, not the stale `viewport_width` default.
+        // that observed width even without a scroll notification.
         let mut editor = CodeEditor::new("short\n", "rs");
         editor.wrap_enabled = false;
-        editor.last_canvas_width.set(200.0);
+        editor.viewport_width.set(200.0);
 
         let _ = editor
             .reset("a very very very long single line that clearly exceeds two hundred pixels of rendered width");
@@ -985,7 +979,7 @@ mod tests {
     fn test_should_show_horizontal_scrollbar_false_when_content_fits() {
         let mut editor = CodeEditor::new("short", "rs");
         editor.wrap_enabled = false;
-        editor.last_canvas_width.set(800.0);
+        editor.viewport_width.set(800.0);
 
         let max_content_width = editor.max_content_width();
         assert!(
@@ -1001,7 +995,7 @@ mod tests {
             "rs",
         );
         editor.wrap_enabled = true;
-        editor.last_canvas_width.set(50.0);
+        editor.viewport_width.set(50.0);
 
         let max_content_width = editor.max_content_width();
         assert!(
@@ -1031,7 +1025,7 @@ mod tests {
         let mut editor =
             CodeEditor::new("fn main() {\n    let x = 1;\n}", "rs");
         editor.set_sticky_scroll_enabled(false);
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_none()
@@ -1042,7 +1036,7 @@ mod tests {
     fn test_sticky_layer_absent_without_enclosing_block() {
         // A flat buffer has no fold region, so nothing can be pinned.
         let editor = CodeEditor::new("a\nb\nc", "rs");
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_none()
@@ -1056,7 +1050,7 @@ mod tests {
             "fn main() {\n    let x = 1;\n    let y = 2;\n}",
             "rs",
         );
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_none()
@@ -1075,7 +1069,7 @@ mod tests {
         );
         editor.set_folding_enabled(false);
         editor.viewport_scroll = editor.line_height();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_some()
@@ -1099,7 +1093,7 @@ mod tests {
         )
         .with_wrap_column(Some(20));
 
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
         let continuation = visual_lines
             .iter()
             .position(|line| line.logical_line == 2 && line.segment_index == 1)
@@ -1110,7 +1104,7 @@ mod tests {
         );
 
         editor.viewport_scroll = continuation as f32 * editor.line_height();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_some(),
@@ -1130,7 +1124,7 @@ mod tests {
         // Scroll so the second line is the topmost visible one, putting the
         // viewport inside the `fn` block.
         editor.viewport_scroll = editor.line_height();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_some()

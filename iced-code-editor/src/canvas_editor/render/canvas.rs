@@ -42,10 +42,8 @@ impl canvas::Program<Message> for CodeEditor {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        // Track the real, live canvas width every frame, independent of the
-        // vertical-scroll-driven `viewport_width` (which never gets corrected
-        // for content that doesn't overflow vertically — see issue #26).
-        self.last_canvas_width.set(bounds.width);
+        // Iced skips scroll notifications when the content fits.
+        self.viewport_width.set(bounds.width);
 
         let ime_position =
             self.active_ime_preedit().map(|(position, _)| position);
@@ -54,8 +52,7 @@ impl canvas::Program<Message> for CodeEditor {
             self.overlay_cache.clear();
         }
 
-        let visual_lines: Rc<Vec<VisualLine>> =
-            self.visual_lines_cached(bounds.width);
+        let visual_lines: Rc<Vec<VisualLine>> = self.visual_lines();
 
         // Prefer the tracked viewport height when available, but fall back to
         // the current bounds during initial layout when viewport metrics have

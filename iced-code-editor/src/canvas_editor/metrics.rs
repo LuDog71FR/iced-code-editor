@@ -533,7 +533,7 @@ impl CodeEditor {
     /// assert!(editor.viewport_width() > 0.0);
     /// ```
     pub fn viewport_width(&self) -> f32 {
-        self.viewport_width
+        self.viewport_width.get()
     }
 
     /// Returns the current vertical scroll offset in pixels.

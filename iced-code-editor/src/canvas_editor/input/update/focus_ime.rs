@@ -23,9 +23,8 @@ impl CodeEditor {
 
     fn clamp_composition_scroll(&mut self) {
         if !self.wrap_enabled && self.horizontal_scroll_offset > 0.0 {
-            let max_offset = (self.max_content_width()
-                - self.last_canvas_width.get())
-            .max(0.0);
+            let max_offset =
+                (self.max_content_width() - self.viewport_width()).max(0.0);
             self.horizontal_scroll_offset =
                 self.horizontal_scroll_offset.min(max_offset);
         }
@@ -101,9 +100,6 @@ impl CodeEditor {
                     .filter(|range| content.get((*range).clone()).is_some())
                     .cloned(),
             });
-            // A small document may have never emitted a scroll event. Use
-            // the real canvas width when mapping a wrapped composition.
-            self.viewport_width = self.last_canvas_width.get();
             self.clamp_composition_scroll();
         }
 
@@ -253,7 +249,7 @@ mod tests {
         editor.focus_for_test();
         let original_width = editor.max_content_width();
         let canvas_width = original_width + editor.char_width;
-        editor.last_canvas_width.set(canvas_width);
+        editor.viewport_width.set(canvas_width);
 
         let _ = editor.update(&Message::ImePreedit("拼音".to_owned(), None));
         let composing_width = editor.max_content_width();

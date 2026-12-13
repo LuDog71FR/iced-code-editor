@@ -265,7 +265,7 @@ impl CodeEditor {
         }
 
         let visual_line_idx = (point.y / self.line_height) as usize;
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
         let visual_line = visual_lines.get(visual_line_idx)?;
         if !visual_line.is_first_segment() {
             return None;

@@ -147,8 +147,7 @@ impl CodeEditor {
         } else {
             return 0.0;
         };
-        let height = self.visual_lines_cached(self.viewport_width).len() as f32
-            * self.line_height;
+        let height = self.visual_lines().len() as f32 * self.line_height;
         let max_scroll = (height - self.viewport_height).max(0.0);
         if (distance < 0.0 && self.viewport_scroll <= 0.0)
             || (distance > 0.0 && self.viewport_scroll >= max_scroll)
@@ -182,14 +181,13 @@ impl CodeEditor {
         if speed.abs() < f32::EPSILON {
             return Task::none();
         }
-        let height = self.visual_lines_cached(self.viewport_width).len() as f32
-            * self.line_height;
+        let height = self.visual_lines().len() as f32 * self.line_height;
         let offset = (self.viewport_scroll + speed * seconds.clamp(0.0, 0.05))
             .clamp(0.0, (height - self.viewport_height).max(0.0));
         self.update_drag_viewport(
             offset,
             self.viewport_height,
-            self.viewport_width,
+            self.viewport_width(),
         );
         iced::widget::operation::scroll_to(
             self.scrollable_id.clone(),
@@ -345,7 +343,7 @@ mod tests {
         let content = "hello world\n".repeat(200);
         let mut editor = CodeEditor::new(&content, "txt");
         editor.viewport_height = editor.line_height * 10.0;
-        editor.viewport_width = 800.0;
+        editor.viewport_width.set(800.0);
         let x = editor.gutter_width() + 10.0;
         let _ = editor.handle_mouse_click_msg(iced::Point::new(x, 5.0));
         let bottom = editor.viewport_height;
@@ -363,11 +361,10 @@ mod tests {
         assert!(editor.cursors.primary_position().0 <= 10);
         let _ = editor.handle_mouse_drag_msg(iced::Point::new(x, bottom / 2.0));
         assert!(editor.selection_scroll_speed().abs() < f32::EPSILON);
-        editor.viewport_scroll =
-            (editor.visual_lines_cached(editor.viewport_width).len() as f32
-                * editor.line_height
-                - editor.viewport_height)
-                .max(0.0);
+        editor.viewport_scroll = (editor.visual_lines().len() as f32
+            * editor.line_height
+            - editor.viewport_height)
+            .max(0.0);
         editor.drag_viewport_point = Some(iced::Point::new(x, bottom + 100.0));
         assert!(editor.selection_scroll_speed().abs() < f32::EPSILON);
     }
@@ -376,7 +373,7 @@ mod tests {
     fn focus_locked_editor_does_not_auto_scroll() {
         let mut editor = CodeEditor::new(&"hello world\n".repeat(200), "txt");
         editor.viewport_height = editor.line_height * 10.0;
-        editor.viewport_width = 800.0;
+        editor.viewport_width.set(800.0);
         let x = editor.gutter_width() + 10.0;
         let _ = editor.handle_mouse_click_msg(iced::Point::new(x, 5.0));
         let _ = editor.handle_mouse_drag_msg(iced::Point::new(
@@ -397,7 +394,7 @@ mod tests {
         let run = |step: f32, frames: usize| {
             let mut editor = CodeEditor::new(&content, "txt");
             editor.viewport_height = editor.line_height * 10.0;
-            editor.viewport_width = 800.0;
+            editor.viewport_width.set(800.0);
             let x = editor.gutter_width() + 10.0;
             let _ = editor.handle_mouse_click_msg(iced::Point::new(x, 5.0));
             let _ = editor.handle_mouse_drag_msg(iced::Point::new(
@@ -417,7 +414,7 @@ mod tests {
         let content = (0..100).map(|_| "hello world\n").collect::<String>();
         let mut editor = CodeEditor::new(&content, "txt");
         editor.viewport_height = editor.line_height * 5.0;
-        editor.viewport_width = 800.0;
+        editor.viewport_width.set(800.0);
         let x = editor.gutter_width() + 10.0;
         let _ = editor.handle_mouse_click_msg(iced::Point::new(x, 5.0));
         let anchor = editor.cursors.primary().anchor;

@@ -393,7 +393,7 @@ mod tests {
     #[test]
     fn test_toggle_fold_hides_and_shows_lines() {
         let mut editor = folding_editor();
-        let width = editor.viewport_width;
+        let width = editor.viewport_width();
         let total = editor.visual_lines_cached(width).len();
 
         editor.toggle_fold(0);
