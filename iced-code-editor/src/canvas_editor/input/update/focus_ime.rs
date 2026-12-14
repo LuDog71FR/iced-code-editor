@@ -22,11 +22,11 @@ impl CodeEditor {
     }
 
     fn clamp_composition_scroll(&mut self) {
-        if !self.wrap_enabled && self.horizontal_scroll_offset > 0.0 {
+        if !self.wrap_enabled && self.horizontal_scroll_offset.get() > 0.0 {
             let max_offset =
                 (self.max_content_width() - self.viewport_width()).max(0.0);
-            self.horizontal_scroll_offset =
-                self.horizontal_scroll_offset.min(max_offset);
+            self.horizontal_scroll_offset
+                .set(self.horizontal_scroll_offset.get().min(max_offset));
         }
     }
 
@@ -254,13 +254,13 @@ mod tests {
         let _ = editor.update(&Message::ImePreedit("拼音".to_owned(), None));
         let composing_width = editor.max_content_width();
         assert!(editor.should_show_horizontal_scrollbar(composing_width));
-        editor.horizontal_scroll_offset = composing_width - canvas_width;
+        editor.horizontal_scroll_offset.set(composing_width - canvas_width);
 
         let _ = editor.update(&Message::ImeClosed);
         assert!(
             (editor.max_content_width() - original_width).abs() < f32::EPSILON
         );
-        assert!(editor.horizontal_scroll_offset.abs() < f32::EPSILON);
+        assert!(editor.horizontal_scroll_offset.get().abs() < f32::EPSILON);
     }
 
     #[test]

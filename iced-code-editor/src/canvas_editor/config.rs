@@ -475,7 +475,7 @@ impl CodeEditor {
         if self.wrap_enabled != enabled {
             self.wrap_enabled = enabled;
             if enabled {
-                self.horizontal_scroll_offset = 0.0;
+                self.horizontal_scroll_offset.set(0.0);
             }
             self.content_cache.clear();
             self.overlay_cache.clear();
@@ -1085,7 +1085,7 @@ impl CodeEditor {
         if self.wrap_column != column {
             self.wrap_column = column;
             if self.wrap_enabled {
-                self.horizontal_scroll_offset = 0.0;
+                self.horizontal_scroll_offset.set(0.0);
             }
             self.content_cache.clear();
             self.overlay_cache.clear();

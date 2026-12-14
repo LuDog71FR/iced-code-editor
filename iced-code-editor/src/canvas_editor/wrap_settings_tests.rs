@@ -175,11 +175,11 @@ fn editor_config_wrap_runtime_width_resize_selection_and_undo()
     let _ = editor.update(&Message::Undo);
     assert_eq!(editor.content(), source);
     editor.set_wrap_enabled(false);
-    editor.horizontal_scroll_offset = 42.0;
+    editor.horizontal_scroll_offset.set(42.0);
     editor.set_wrap_column(Some(7));
-    assert_eq!(editor.horizontal_scroll_offset, 42.0);
+    assert_eq!(editor.horizontal_scroll_offset.get(), 42.0);
     editor.set_wrap_enabled(true);
-    assert_eq!(editor.horizontal_scroll_offset, 0.0);
+    assert_eq!(editor.horizontal_scroll_offset.get(), 0.0);
     Ok(())
 }
 

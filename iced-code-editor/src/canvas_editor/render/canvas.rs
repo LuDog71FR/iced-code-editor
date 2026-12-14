@@ -54,29 +54,10 @@ impl canvas::Program<Message> for CodeEditor {
 
         let visual_lines: Rc<Vec<VisualLine>> = self.visual_lines();
 
-        // Prefer the tracked viewport height when available, but fall back to
-        // the current bounds during initial layout when viewport metrics have
-        // not been populated yet.
-        let effective_viewport_height = if self.viewport_height > 0.0 {
-            self.viewport_height
-        } else {
-            bounds.height
-        };
-        let first_visible_line =
-            (self.viewport_scroll / self.line_height).floor() as usize;
-        let visible_lines_count =
-            (effective_viewport_height / self.line_height).ceil() as usize + 2;
-        let last_visible_line =
-            (first_visible_line + visible_lines_count).min(visual_lines.len());
-
-        let (start_idx, end_idx) =
-            if self.cache_window_end_line > self.cache_window_start_line {
-                let s = self.cache_window_start_line.min(visual_lines.len());
-                let e = self.cache_window_end_line.min(visual_lines.len());
-                (s, e)
-            } else {
-                (first_visible_line, last_visible_line)
-            };
+        self.update_render_window();
+        let (start, end) = self.cache_window.get();
+        let start_idx = start.min(visual_lines.len());
+        let end_idx = end.min(visual_lines.len());
 
         let gutter_width = self.gutter_width();
         let code_clip = Rectangle {
@@ -122,7 +103,9 @@ impl canvas::Program<Message> for CodeEditor {
                     full_char_width: self.full_char_width,
                     char_width: self.char_width,
                     font: self.font,
-                    horizontal_scroll_offset: self.horizontal_scroll_offset,
+                    horizontal_scroll_offset: self
+                        .horizontal_scroll_offset
+                        .get(),
                 };
 
                 // Clip code text to the code area (right of gutter) so that
@@ -200,7 +183,9 @@ impl canvas::Program<Message> for CodeEditor {
                     full_char_width: self.full_char_width,
                     char_width: self.char_width,
                     font: self.font,
-                    horizontal_scroll_offset: self.horizontal_scroll_offset,
+                    horizontal_scroll_offset: self
+                        .horizontal_scroll_offset
+                        .get(),
                 };
 
                 for (idx, visual_line) in visual_lines_for_overlay
