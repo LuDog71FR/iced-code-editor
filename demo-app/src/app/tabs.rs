@@ -30,6 +30,44 @@ pub struct EditorTab {
     pub lsp_server_key: Option<&'static str>,
 }
 
+impl EditorTab {
+    /// Creates a clean, undecorated tab with no language server attached.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The tab's identifier, from [`DemoApp::allocate_tab_id`]
+    /// * `editor` - The editor backing the tab
+    /// * `file_path` - The file the tab shows, or `None` for an untitled tab
+    pub(super) fn new(
+        id: EditorId,
+        editor: CodeEditor,
+        file_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            id,
+            editor,
+            file_path,
+            is_dirty: false,
+            decorated: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            lsp_server_key: None,
+        }
+    }
+
+    /// Returns the name shown in the tab bar: the file name, or `Untitled`,
+    /// followed by `*` while the tab has unsaved changes.
+    pub fn label(&self) -> String {
+        let name = self
+            .file_path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled");
+        let modified = if self.is_dirty { "*" } else { "" };
+        format!("{name}{modified}")
+    }
+}
+
 impl DemoApp {
     /// Syntax identifier used by tabs that are not backed by a file.
     ///
@@ -288,21 +326,8 @@ impl DemoApp {
         let target_tab_id = if reuse_tab {
             active_tab_id
         } else {
-            let new_id = EditorId(self.next_tab_id);
-            self.next_tab_id += 1;
             let editor = self.configured_editor(content);
-            let tab = EditorTab {
-                id: new_id,
-                editor,
-                file_path: path.cloned(),
-                is_dirty: false,
-                decorated: false,
-                #[cfg(not(target_arch = "wasm32"))]
-                lsp_server_key: None,
-            };
-            self.tabs.push(tab);
-            self.active_tab_id = new_id;
-            new_id
+            self.push_tab(editor, path.cloned())
         };
 
         let reveal_enabled = !cfg!(target_arch = "wasm32") && path.is_some();
@@ -320,6 +345,87 @@ impl DemoApp {
         }
 
         target_tab_id
+    }
+
+    /// Hands out the next unused tab identifier.
+    pub(super) fn allocate_tab_id(&mut self) -> EditorId {
+        let id = EditorId(self.next_tab_id);
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// Opens `editor` in a new tab and makes it the active one.
+    ///
+    /// # Returns
+    ///
+    /// The identifier of the new tab
+    fn push_tab(
+        &mut self,
+        editor: CodeEditor,
+        file_path: Option<PathBuf>,
+    ) -> EditorId {
+        let id = self.allocate_tab_id();
+        self.tabs.push(EditorTab::new(id, editor, file_path));
+        self.active_tab_id = id;
+        id
+    }
+
+    /// Opens a fresh, empty tab and makes it the active one.
+    ///
+    /// Unlike [`Self::open_content_in_tab`], which may reuse an empty active
+    /// tab, this always creates a new one: an explicit "new tab" action must
+    /// always produce a new tab.
+    pub(super) fn handle_new_tab(&mut self) -> Task<Message> {
+        let editor = self.configured_editor("");
+        self.push_tab(editor, None);
+        self.check_tabs_overflow();
+        Task::none()
+    }
+
+    /// Closes the tab identified by `id`.
+    ///
+    /// The last tab is never removed: it is emptied and made untitled
+    /// instead, so the window always holds an editor. Closing the active tab
+    /// activates the tab that took its place, or the new last one.
+    pub(super) fn handle_close_tab(&mut self, id: EditorId) -> Task<Message> {
+        if self.tabs.len() > 1 {
+            if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                self.tabs.remove(index);
+                if self.active_tab_id == id {
+                    let new_index = index.min(self.tabs.len() - 1);
+                    self.active_tab_id = self.tabs[new_index].id;
+                }
+            }
+        } else if let Some(tab) = self.tabs.first_mut() {
+            let _ = tab.editor.reset("");
+            tab.file_path = None;
+            tab.editor.set_syntax(Self::UNTITLED_SYNTAX);
+            tab.editor.set_reveal_in_file_manager_enabled(false);
+            tab.is_dirty = false;
+        }
+        self.check_tabs_overflow();
+        Task::none()
+    }
+
+    /// Takes keyboard focus away from every editor, so typing reaches another
+    /// widget (the toolbar's text input).
+    pub(super) fn blur_editors(&mut self) {
+        for tab in &mut self.tabs {
+            tab.editor.lose_focus();
+        }
+    }
+
+    /// Returns the tab identified by `id`.
+    pub fn find_tab(&self, id: EditorId) -> Option<&EditorTab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    /// Returns the identifier of the tab showing the file at `path`, if any.
+    pub(super) fn tab_id_for_path(&self, path: &Path) -> Option<EditorId> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.file_path.as_deref() == Some(path))
+            .map(|tab| tab.id)
     }
 
     /// Returns a mutable reference to the active tab.
@@ -384,10 +490,7 @@ impl DemoApp {
             if matches!(event, EditorMessage::CloseSearch)
                 && self.lsp_overlay.completion_visible
             {
-                self.lsp_overlay.clear_completions();
-                if !self.lsp_overlay.hover_visible {
-                    self.lsp_overlay_editor = None;
-                }
+                self.dismiss_completions();
                 return Task::none();
             }
 
@@ -411,11 +514,8 @@ impl DemoApp {
                                 ));
                             }
                             ArrowDirection::Left | ArrowDirection::Right => {
-                                // Clear completion when navigating left/right away from word
-                                self.lsp_overlay.clear_completions();
-                                if !self.lsp_overlay.hover_visible {
-                                    self.lsp_overlay_editor = None;
-                                }
+                                // Moving sideways leaves the word being typed.
+                                self.dismiss_completions();
                             }
                         }
                     }
@@ -440,10 +540,7 @@ impl DemoApp {
             if tab.decorated {
                 decorations::apply(&mut tab.editor);
             }
-            // Check overflow if dirty state changed (adds/removes '*')
-            // We can't easily know if it changed here without checking previous state,
-            // but is_dirty is cheap to check.
-            // For now, let's call it. It's not too expensive.
+            // The dirty flag adds or removes the label's `*`.
             self.check_tabs_overflow();
             task
         } else {
@@ -466,15 +563,11 @@ impl DemoApp {
         {
             // If input is not a word character, clear completion state
             if !ch.is_alphanumeric() && *ch != '_' {
-                self.lsp_overlay.clear_completions();
-                if !self.lsp_overlay.hover_visible {
-                    self.lsp_overlay_editor = None;
-                }
+                self.dismiss_completions();
             } else {
                 self.lsp_overlay.completion_suppressed = false;
                 if !self.lsp_overlay.all_completions.is_empty()
-                    && let Some(tab) =
-                        self.tabs.iter().find(|t| t.id == editor_id)
+                    && let Some(tab) = self.find_tab(editor_id)
                 {
                     let content = tab.editor.content();
                     let (line, col) = tab.editor.cursor_position();
@@ -495,22 +588,13 @@ impl DemoApp {
             .tabs
             .iter()
             .map(|tab| {
-                let name = tab
-                    .file_path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("Untitled");
-                let modified = if tab.is_dirty { "*" } else { "" };
-                let label = format!("{}{}", name, modified);
-
                 // Approximate width:
                 // - Padding: 10 * 2 = 20
                 // - Close button: 20
                 // - Spacing inside tab: 5
                 // - Text: char count * 9 (approximate char width for size 14)
                 // - Extra space for indicator/border: 2
-                let text_width = label.chars().count() as f32 * 9.0;
+                let text_width = tab.label().chars().count() as f32 * 9.0;
                 text_width + 45.0
             })
             .sum();
@@ -525,6 +609,133 @@ impl DemoApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_editor_tab_new_starts_clean() {
+        let tab = EditorTab::new(EditorId(7), DemoApp::new_editor(""), None);
+
+        assert_eq!(tab.id, EditorId(7));
+        assert!(!tab.is_dirty);
+        assert!(!tab.decorated);
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(tab.lsp_server_key.is_none());
+    }
+
+    #[test]
+    fn test_editor_tab_label_names_the_file_and_marks_unsaved_changes() {
+        let mut tab = EditorTab::new(
+            EditorId(0),
+            DemoApp::new_editor(""),
+            Some(PathBuf::from("/tmp/main.rs")),
+        );
+        assert_eq!(tab.label(), "main.rs");
+
+        tab.is_dirty = true;
+        assert_eq!(tab.label(), "main.rs*");
+
+        tab.file_path = None;
+        assert_eq!(tab.label(), "Untitled*");
+    }
+
+    #[test]
+    fn test_allocate_tab_id_never_repeats() {
+        let (mut app, _) = DemoApp::new();
+
+        let first = app.allocate_tab_id();
+        let second = app.allocate_tab_id();
+
+        assert_ne!(first, second);
+        assert!(app.find_tab(first).is_none(), "the id must be unused");
+    }
+
+    #[test]
+    fn test_push_tab_activates_the_new_tab() {
+        let (mut app, _) = DemoApp::new();
+        let editor = DemoApp::new_editor("");
+
+        let id = app.push_tab(editor, Some(PathBuf::from("/tmp/a.lua")));
+
+        assert_eq!(app.active_tab_id, id);
+        assert_eq!(app.tab_id_for_path(Path::new("/tmp/a.lua")), Some(id));
+    }
+
+    #[test]
+    fn test_handle_new_tab_always_adds_an_empty_tab() {
+        let (mut app, _) = DemoApp::new();
+        let count = app.tabs.len();
+
+        let _ = app.handle_new_tab();
+        let _ = app.handle_new_tab();
+
+        assert_eq!(app.tabs.len(), count + 2);
+        assert!(
+            app.get_active_tab()
+                .is_some_and(|tab| tab.editor.content().is_empty())
+        );
+    }
+
+    #[test]
+    fn test_handle_close_tab_activates_the_neighbour() {
+        let (mut app, _) = DemoApp::new();
+        let first = app.active_tab_id;
+        let _ = app.handle_new_tab();
+        let second = app.active_tab_id;
+        let _ = app.handle_new_tab();
+        let third = app.active_tab_id;
+
+        // The last tab closes: its left neighbour takes over.
+        let _ = app.handle_close_tab(third);
+        assert_eq!(app.active_tab_id, second);
+
+        // A tab in front closes: the tab that slides into its place does.
+        app.active_tab_id = first;
+        let _ = app.handle_close_tab(first);
+        assert_eq!(app.active_tab_id, second);
+        assert_eq!(app.tabs.len(), 1);
+    }
+
+    #[test]
+    fn test_handle_close_tab_empties_the_last_tab_instead_of_removing_it() {
+        let (mut app, _) = DemoApp::new();
+        let id = app.active_tab_id;
+        if let Some(tab) = app.get_tab(id) {
+            tab.file_path = Some(PathBuf::from("/tmp/x.rs"));
+            tab.is_dirty = true;
+        }
+
+        let _ = app.handle_close_tab(id);
+
+        assert_eq!(app.tabs.len(), 1);
+        let tab = app.find_tab(id);
+        assert!(tab.is_some_and(|tab| tab.file_path.is_none()
+            && !tab.is_dirty
+            && tab.editor.content().is_empty()));
+    }
+
+    #[test]
+    fn test_blur_editors_does_not_touch_content() {
+        let (mut app, _) = DemoApp::new();
+        let before = app.get_active_editor().map(|editor| editor.content());
+
+        app.blur_editors();
+
+        let after = app.get_active_editor().map(|editor| editor.content());
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn test_tab_id_for_path_finds_only_open_files() {
+        let (mut app, _) = DemoApp::new();
+        let path = PathBuf::from("/tmp/open.lua");
+
+        let id = app.open_content_in_tab(Some(&path), "x");
+        if let Some(tab) = app.get_tab(id) {
+            tab.file_path = Some(path.clone());
+        }
+
+        assert_eq!(app.tab_id_for_path(&path), Some(id));
+        assert_eq!(app.tab_id_for_path(Path::new("/tmp/closed.lua")), None);
+    }
 
     #[test]
     fn test_new_editor_shows_fold_markers_on_gutter_hover() {

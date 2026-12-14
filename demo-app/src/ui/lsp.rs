@@ -5,65 +5,44 @@
 
 use crate::app::{DemoApp, Message};
 use crate::types::EditorId;
-#[cfg(target_arch = "wasm32")]
-use iced::widget::{Space, column, container};
-#[cfg(not(target_arch = "wasm32"))]
-use iced::widget::{Space, container};
-#[cfg(not(target_arch = "wasm32"))]
-use iced::{Element, Length};
-#[cfg(target_arch = "wasm32")]
-use iced::{Element, Length};
-
-/// Returns an empty LSP panel placeholder.
-/// Currently not implemented — returns a minimal zero-size container.
-pub fn view_lsp_panel() -> Element<'static, Message> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return container(Space::new())
-        .width(Length::Shrink)
-        .height(Length::Shrink)
-        .into();
-
-    #[cfg(target_arch = "wasm32")]
-    column![].into()
-}
+use iced::Element;
+use iced::widget::Space;
 
 /// Creates overlay UI elements for LSP features (hover tooltips and completion menus).
 ///
-/// Returns an empty container when:
+/// Returns an empty element when:
 /// - Running on WebAssembly (LSP not available)
 /// - This editor does not have LSP overlay focus
 ///
 /// Otherwise delegates to [`iced_code_editor::view_lsp_overlay`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn view_lsp_overlay(
+    app: &DemoApp,
+    editor_id: EditorId,
+) -> Element<'_, Message> {
+    if app.lsp_overlay_editor != Some(editor_id) {
+        return Space::new().into();
+    }
+    let Some(tab) = app.find_tab(editor_id) else {
+        return Space::new().into();
+    };
+
+    iced_code_editor::view_lsp_overlay(
+        &app.lsp_overlay,
+        &tab.editor,
+        &app.current_theme,
+        app.current_font_size,
+        app.current_line_height,
+        Message::LspOverlay,
+    )
+}
+
+/// Creates overlay UI elements for LSP features: always empty on WebAssembly,
+/// where no language server can run.
+#[cfg(target_arch = "wasm32")]
 pub fn view_lsp_overlay(
     _app: &DemoApp,
     _editor_id: EditorId,
 ) -> Element<'_, Message> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if _app.lsp_overlay_editor != Some(_editor_id) {
-            return container(
-                Space::new().width(Length::Shrink).height(Length::Shrink),
-            )
-            .into();
-        }
-
-        let Some(tab) = _app.tabs.iter().find(|t| t.id == _editor_id) else {
-            return container(
-                Space::new().width(Length::Shrink).height(Length::Shrink),
-            )
-            .into();
-        };
-
-        iced_code_editor::view_lsp_overlay(
-            &_app.lsp_overlay,
-            &tab.editor,
-            &_app.current_theme,
-            _app.current_font_size,
-            _app.current_line_height,
-            Message::LspOverlay,
-        )
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    container(Space::new().width(Length::Shrink).height(Length::Shrink)).into()
+    Space::new().into()
 }

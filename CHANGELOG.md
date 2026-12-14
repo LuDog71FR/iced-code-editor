@@ -59,6 +59,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
 - The default fold-marker visibility is `OnGutterHover`. See
   "Breaking changes" above.
+- refactor: duplicated logic in the editor moved into shared helpers. The LSP
+  hover, completion, definition and formatting requests go through one
+  `send_request` path with one `utf16_position` conversion. The search, command
+  palette and go-to-line dialogs share one `key_listener` layer. Input handling
+  gains `execute_at_cursor`, `begin_deletion`, `begin_selecting_click` and
+  `apply_history_step`, and rendering gains `CodeEditor::render_context`. Vim
+  motions reuse `word::class`. No behavior or public API change; the new
+  helpers have unit tests.
+- refactor(demo): `DemoApp::update` is shorter. The LSP overlay, tab, mouse and
+  window handlers moved to named methods (`handle_lsp_overlay`,
+  `handle_new_tab`, `handle_close_tab`, `handle_lsp_window_event`). Duplicated
+  logic now goes through shared helpers: `EditorTab::new`, `EditorTab::label`,
+  `find_tab`, `tab_id_for_path`, `dismiss_completions`, `accept_completion`,
+  `schedule_hover_hide`, `report_error` and `jump_in_open_tab`. The UI gains
+  `tab_bar_rail`, `settings_row` and `view_lsp_status`. The empty
+  `view_lsp_panel` placeholder is removed. No behavior change; the new helpers
+  have unit tests.
+- build(release): `publish_release.sh` is split into `prepare` and `publish`,
+  because the `main` ruleset requires a pull request and passing checks.
+  `prepare` runs the checks, commits on `release/vX.Y.Z` and opens the pull
+  request. `publish` tags the merge commit, does a crates.io dry run, publishes
+  the crate and creates the GitHub release.
 
 ### Fixed
 
@@ -75,6 +97,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   available space is measured before wrapping and sizing the canvas, and the
   scroll offsets are clamped and the render window refreshed even without a
   scroll event. ([#53](https://github.com/LuDog71FR/iced-code-editor/pull/53))
+
+### Documentation
+
+- docs: `docs/DEV.md` documents the minimap, the LSP hover copy, the inline
+  layout of IME composition and the two-step release workflow. The minimap is
+  removed from `TODO.md`.
+- docs: the features in the README list link to their sections.
 
 ### Security
 
