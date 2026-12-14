@@ -494,7 +494,9 @@ fn hover_text_from_contents(value: &serde_json::Value) -> Option<String> {
 /// Parses completion items from an LSP completion response.
 ///
 /// Handles both array responses and object responses with an `"items"` field.
-fn parse_completion_items(result: &serde_json::Value) -> Vec<String> {
+fn parse_completion_items(
+    result: &serde_json::Value,
+) -> Vec<super::overlay::LspCompletion> {
     let mut items = Vec::new();
 
     if let Some(array) = result.as_array() {
@@ -505,8 +507,21 @@ fn parse_completion_items(result: &serde_json::Value) -> Vec<String> {
 
     items
         .iter()
-        .filter_map(|item| item.get("label").and_then(|v| v.as_str()))
-        .map(String::from)
+        .filter_map(|item| {
+            Some(super::overlay::LspCompletion {
+                label: item.get("label")?.as_str()?.to_owned(),
+                kind: item
+                    .get("kind")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| n.try_into().ok()),
+                detail: item
+                    .pointer("/labelDetails/detail")
+                    .or_else(|| item.get("detail"))
+                    .or_else(|| item.pointer("/labelDetails/description"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+            })
+        })
         .collect()
 }
 
@@ -987,7 +1002,10 @@ mod tests {
 
         let value = serde_json::json!({
             "id": 2,
-            "result": { "items": [{ "label": "foo" }, { "label": "bar" }] }
+            "result": { "items": [
+                { "label": "foo", "kind": 2, "detail": "fn foo()" },
+                { "label": "bar", "labelDetails": { "description": "int64" } }
+            ] }
         });
         handle_client_response(
             2,
@@ -999,7 +1017,13 @@ mod tests {
 
         match events_rx.try_recv().expect("expected a Completion event") {
             LspEvent::Completion { items } => {
-                assert_eq!(items, vec!["foo", "bar"]);
+                assert_eq!(items[0].kind, Some(2));
+                assert_eq!(items[0].detail.as_deref(), Some("fn foo()"));
+                assert_eq!(items[1].detail.as_deref(), Some("int64"));
+                assert_eq!(
+                    items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+                    ["foo", "bar"]
+                );
             }
             _ => panic!("expected LspEvent::Completion"),
         }

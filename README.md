@@ -1112,10 +1112,39 @@ Poll `LspEvent`s from the channel on each tick and update the overlay state:
 overlay.show_hover(text);
 
 // On LspEvent::Completion
-overlay.set_completions(items, cursor_position);
+overlay.set_completion_items(items, cursor_position);
 
 // On LspEvent::Diagnostics (see "Diagnostic underlines" below)
 editor.set_diagnostics(diagnostics);
+```
+
+The completion event carries `Vec<LspCompletion>` with a label and optional kind
+and detail. For a plain `Vec<String>`, use `overlay.set_completions` instead.
+
+Route these messages in your update function to enable read-only drag
+selection and scrolling. Right-click selected text to copy it. The copy button
+uses the selection or the whole tooltip and shows a checkmark for two seconds.
+The focused widget handles Cmd/Ctrl+C directly. Use `overlay.hover_engaged()`
+when deciding whether to hide a tooltip while its context menu is open.
+
+```rust
+match message {
+    LspOverlayMessage::HoverAction(action) => {
+        overlay.hover_action(action);
+        iced::Task::none()
+    }
+    LspOverlayMessage::HoverCopy => overlay.copy_hover(),
+    LspOverlayMessage::HoverCopyExpired(started) => {
+        overlay.finish_hover_copy(started);
+        iced::Task::none()
+    }
+    LspOverlayMessage::HoverMenuHovered(hovered) => {
+        overlay.set_hover_menu_hovered(hovered);
+        iced::Task::none()
+    }
+    // Handle hover entry, exit and completion messages here.
+    _ => iced::Task::none(),
+}
 ```
 
 #### Formatting the document
