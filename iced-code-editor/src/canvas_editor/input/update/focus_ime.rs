@@ -206,7 +206,9 @@ mod tests {
             }
             renderer
                 .screenshot(Size::new(500, 80), 2.0, Color::BLACK)
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
                 .filter(|(_, rgba)| {
                     rgba[0] > 150 && rgba[1] < 40 && rgba[2] > 150
