@@ -3,25 +3,40 @@
 //! Provides [`LspOverlayState`] for storing overlay display state and
 //! [`view_lsp_overlay`] for rendering it on top of a [`CodeEditor`].
 
+use super::hover;
 use crate::CodeEditor;
+use crate::canvas_editor::features::actions::COPY_SHORTCUT;
+use iced::theme::palette::mix;
+use iced::time::{Duration, Instant};
 use iced::widget::{
-    Id, Space, button, column, container, markdown, mouse_area, row,
-    scrollable, stack, text,
+    Id, Space, button, column, container, mouse_area, row, scrollable, stack,
+    text,
 };
-use iced::{Background, Border, Color, Element, Length, Point, Shadow, Theme};
+use iced::widget::{rich_text, span, text_editor};
+use iced::{Border, Color, Element, Length, Point, Shadow, Theme};
+use iced_font_awesome::{fa_icon, fa_icon_solid};
 
 /// Maximum number of completion items shown at once in the menu.
 const MAX_COMPLETION_ITEMS: usize = 8;
 /// Height in pixels of each completion item row.
 const COMPLETION_ITEM_HEIGHT: f32 = 20.0;
-/// Height in pixels of the completion menu header area.
-const COMPLETION_HEADER_HEIGHT: f32 = 24.0;
-/// Padding in pixels around the completion item list.
-const COMPLETION_PADDING: f32 = 4.0;
-/// Maximum width in pixels of the completion menu.
-const COMPLETION_MENU_WIDTH: f32 = 250.0;
-/// Border radius in pixels applied to scrollable rail and scroller borders.
-const SCROLLABLE_BORDER_RADIUS: f32 = 4.0;
+
+/// A completion label with display-only information supplied by the language server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LspCompletion {
+    /// Text used for filtering and insertion.
+    pub label: String,
+    /// Numeric LSP CompletionItemKind, when supplied.
+    pub kind: Option<u8>,
+    /// Signature or type displayed beside the label.
+    pub detail: Option<String>,
+}
+
+impl From<&str> for LspCompletion {
+    fn from(label: &str) -> Self {
+        Self { label: label.to_owned(), ..Self::default() }
+    }
+}
 
 /// State for the LSP overlay display (hover tooltips and completion menus).
 ///
@@ -38,6 +53,9 @@ const SCROLLABLE_BORDER_RADIUS: f32 = 4.0;
 /// assert!(!state.completion_visible);
 /// ```
 pub struct LspOverlayState {
+    hover: hover::Hover,
+    metadata: Vec<LspCompletion>,
+    filtered_indices: Vec<usize>,
     /// The hover text received from the LSP server.
     pub hover_text: Option<String>,
     /// Parsed markdown items derived from `hover_text`.
@@ -78,6 +96,9 @@ impl LspOverlayState {
     /// ```
     pub fn new() -> Self {
         Self {
+            hover: hover::Hover::default(),
+            metadata: Vec::new(),
+            filtered_indices: Vec::new(),
             hover_text: None,
             hover_items: Vec::new(),
             hover_visible: false,
@@ -127,8 +148,54 @@ impl LspOverlayState {
     /// ```
     pub fn show_hover(&mut self, text: String) {
         self.hover_items = iced::widget::markdown::parse(&text).collect();
+        self.hover = hover::Hover::new(&self.hover_items, &text);
         self.hover_text = Some(text);
         self.hover_visible = true;
+    }
+
+    /// Applies selection and scrolling while keeping documentation read-only.
+    pub fn hover_action(&mut self, action: text_editor::Action) {
+        if !action.is_edit() {
+            self.hover.menu_hovered = false;
+            self.hover.content.perform(action);
+        }
+    }
+
+    /// Returns the selection, or the whole displayed tooltip if nothing is selected.
+    pub fn hover_copy_text(&self) -> String {
+        self.hover
+            .content
+            .selection()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.hover.plain.clone())
+    }
+
+    /// Copies the selected text or the full tooltip and starts the checkmark timer.
+    pub fn copy_hover<M>(&mut self) -> iced::Task<M> {
+        self.hover.menu_hovered = false;
+        let text = self.hover_copy_text();
+        if text.is_empty() {
+            return iced::Task::none();
+        }
+        self.hover.copied_at = Some(Instant::now());
+        iced::clipboard::write(text)
+    }
+
+    /// Clears feedback only for the copy that started this timer.
+    pub fn finish_hover_copy(&mut self, started: Instant) {
+        if self.hover.copied_at == Some(started) {
+            self.hover.copied_at = None;
+        }
+    }
+
+    /// Tracks the pointer over the floating copy menu independently of the card.
+    pub fn set_hover_menu_hovered(&mut self, hovered: bool) {
+        self.hover.menu_hovered = hovered;
+    }
+
+    /// Whether the pointer is over either the tooltip or its copy menu.
+    pub fn hover_engaged(&self) -> bool {
+        self.hover_interactive || self.hover.menu_hovered
     }
 
     /// Clears all hover-related state.
@@ -147,6 +214,7 @@ impl LspOverlayState {
     /// assert!(state.hover_text.is_none());
     /// ```
     pub fn clear_hover(&mut self) {
+        self.hover = hover::Hover::default();
         self.hover_text = None;
         self.hover_items.clear();
         self.hover_visible = false;
@@ -172,10 +240,24 @@ impl LspOverlayState {
     /// assert_eq!(state.completion_items.len(), 2);
     /// ```
     pub fn set_completions(&mut self, items: Vec<String>, position: Point) {
+        self.metadata.clear();
         self.all_completions = items;
         self.completion_selected = 0;
         self.completion_position = Some(position);
         self.filter_completions();
+    }
+
+    /// Shows completions with server-provided icons and details.
+    pub fn set_completion_items(
+        &mut self,
+        items: Vec<LspCompletion>,
+        position: Point,
+    ) {
+        self.set_completions(
+            items.iter().map(|i| i.label.clone()).collect(),
+            position,
+        );
+        self.metadata = items;
     }
 
     /// Clears all completion-related state.
@@ -193,6 +275,8 @@ impl LspOverlayState {
     /// assert!(state.all_completions.is_empty());
     /// ```
     pub fn clear_completions(&mut self) {
+        self.metadata.clear();
+        self.filtered_indices.clear();
         self.all_completions.clear();
         self.completion_items.clear();
         self.completion_filter.clear();
@@ -221,16 +305,20 @@ impl LspOverlayState {
     /// ```
     pub fn filter_completions(&mut self) {
         let filter = self.completion_filter.to_lowercase();
-        if filter.is_empty() {
-            self.completion_items = self.all_completions.clone();
-        } else {
-            self.completion_items = self
-                .all_completions
-                .iter()
-                .filter(|item| item.to_lowercase().contains(&filter))
-                .cloned()
-                .collect();
-        }
+        self.filtered_indices = self
+            .all_completions
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                filter.is_empty() || item.to_lowercase().contains(&filter)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.completion_items = self
+            .filtered_indices
+            .iter()
+            .map(|&i| self.all_completions[i].clone())
+            .collect();
         self.completion_visible = !self.completion_items.is_empty();
         if self.completion_selected >= self.completion_items.len() {
             self.completion_selected =
@@ -354,6 +442,14 @@ impl Default for LspOverlayState {
 pub enum LspOverlayMessage {
     /// The mouse cursor entered the hover tooltip area.
     HoverEntered,
+    /// Forward to [LspOverlayState::hover_action] for selection and scrolling.
+    HoverAction(text_editor::Action),
+    /// Copy via [LspOverlayState::copy_hover].
+    HoverCopy,
+    /// End the checkmark via [LspOverlayState::finish_hover_copy].
+    HoverCopyExpired(Instant),
+    /// Pointer entered or left the hover selection menu.
+    HoverMenuHovered(bool),
     /// The mouse cursor exited the hover tooltip area.
     HoverExited,
     /// A completion item at the given index was clicked.
@@ -397,7 +493,7 @@ fn measure_hover_width(editor: &CodeEditor, text: &str) -> f32 {
 /// * `state` — current overlay display state
 /// * `editor` — the editor this overlay is associated with (used for viewport measurements)
 /// * `theme` — the active Iced theme for styling
-/// * `font_size` — font size in points, used for markdown rendering
+/// * `font_size` — font size in points for hover and completion text
 /// * `line_height` — line height in pixels, used for vertical positioning
 /// * `f` — mapping function from [`LspOverlayMessage`] to the app's message type
 ///
@@ -445,347 +541,346 @@ pub fn view_lsp_overlay<'a, M: Clone + 'a>(
         return empty_overlay();
     }
 
-    // Pre-compute messages so we can clone them freely
-    let msg_hover_entered = f(LspOverlayMessage::HoverEntered);
-    let msg_hover_exited = f(LspOverlayMessage::HoverExited);
-    let msg_completion_closed = f(LspOverlayMessage::CompletionClosed);
-    let msg_completion_selected: Vec<M> = (0..state.completion_items.len())
-        .map(|i| f(LspOverlayMessage::CompletionSelected(i)))
-        .collect();
-
-    let mut has_overlay = false;
-
-    // Build the hover tooltip layer
-    let hover_layer: Element<'a, M> = build_hover_layer(
-        state,
-        editor,
-        theme,
-        (font_size, line_height),
-        msg_hover_entered,
-        msg_hover_exited,
-        &mut has_overlay,
-    );
-
-    // Build the auto-completion menu layer
-    let completion_layer: Element<'a, M> = build_completion_layer(
-        state,
-        editor,
-        line_height,
-        msg_completion_closed,
-        msg_completion_selected,
-        &mut has_overlay,
-    );
-
-    if !has_overlay {
-        return container(
-            Space::new().width(Length::Shrink).height(Length::Shrink),
-        )
-        .into();
-    }
-
-    let base = container(Space::new().width(Length::Fill).height(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    // Hover appears on top of completion
-    stack![base, completion_layer, hover_layer].into()
+    let layer = if state.completion_visible
+        && !state.completion_items.is_empty()
+        && !state.completion_suppressed
+    {
+        completion_layer(state, editor, theme, font_size, line_height, f)
+    } else if state.hover_visible && !state.hover.plain.is_empty() {
+        hover_layer(state, editor, font_size, line_height, f)
+    } else {
+        return empty_overlay();
+    };
+    stack![Space::new().width(Length::Fill).height(Length::Fill), layer].into()
 }
 
-/// Builds the hover tooltip layer.
-fn build_hover_layer<'a, M: Clone + 'a>(
-    state: &'a LspOverlayState,
-    editor: &'a CodeEditor,
-    theme: &'a Theme,
-    text_metrics: (f32, f32),
-    msg_entered: M,
-    msg_exited: M,
-    has_overlay: &mut bool,
-) -> Element<'a, M> {
-    let (font_size, line_height) = text_metrics;
-    if !state.hover_visible {
-        return empty_overlay();
+fn panel(theme: &Theme) -> container::Style {
+    let p = theme.palette();
+    container::Style {
+        background: Some(
+            mix(
+                p.background,
+                p.text,
+                if theme.extended_palette().is_dark { 0.024 } else { 0.012 },
+            )
+            .into(),
+        ),
+        text_color: Some(p.text),
+        border: Border {
+            color: p.text.scale_alpha(0.16),
+            width: 1.,
+            radius: 6.into(),
+        },
+        shadow: Shadow {
+            color: Color::BLACK.scale_alpha(
+                if theme.extended_palette().is_dark { 0.32 } else { 0.16 },
+            ),
+            offset: iced::Vector::new(0., 3.),
+            blur_radius: 12.,
+        },
+        ..Default::default()
     }
+}
 
-    let Some(hover) =
-        state.hover_text.as_ref().filter(|t| !t.trim().is_empty())
-    else {
-        return empty_overlay();
-    };
-
-    let line_count = hover.lines().count().max(1);
-    let visible_lines = line_count.min(10);
-    let hover_padding = 8.0;
-    let scroll_height = line_height * visible_lines as f32
-        + (line_height * 0.75).max(10.0)
-        + hover_padding * 2.0;
-
-    let viewport_width = editor.viewport_width();
-    let max_line_width = measure_hover_width(editor, hover);
-    let max_width = (viewport_width - 24.0).max(0.0);
-    let content_max_width = if max_width > hover_padding * 2.0 {
-        max_width - hover_padding * 2.0
+// Bottom-align above the anchor so shrink-wrapped content stays next to it.
+fn positioned<'a, M: 'a>(
+    content: Element<'a, M>,
+    x: f32,
+    y: f32,
+    above: bool,
+) -> Element<'a, M> {
+    let aligned = if above {
+        container(content).align_bottom(y)
     } else {
-        max_width
+        container(column![Space::new().height(y), content])
     };
-    let content_width = if content_max_width > 0.0 {
-        max_line_width.min(content_max_width)
+    row![Space::new().width(x), aligned].into()
+}
+
+fn hover_layer<'a, M: Clone + 'a>(
+    state: &'a LspOverlayState,
+    editor: &CodeEditor,
+    font_size: f32,
+    line_height: f32,
+    f: impl Fn(LspOverlayMessage) -> M + 'a,
+) -> Element<'a, M> {
+    let anchor = state.hover_position.unwrap_or(Point::ORIGIN);
+    let width = (measure_hover_width(editor, &state.hover.plain) + 54.)
+        .clamp(112., 560.)
+        .min((editor.viewport_width() - 8.).max(1.));
+    let x = anchor.x.clamp(0., (editor.viewport_width() - width - 4.).max(0.));
+    let top = (anchor.y - editor.viewport_scroll())
+        .clamp(0., editor.viewport_height());
+    let bottom = top + line_height;
+    let below = (editor.viewport_height() - bottom).max(0.);
+    let above = top >= below || top >= line_height * 12. + 14.;
+    let available = if above { top } else { below };
+    let height = (available - 14.).max(1.).min(line_height * 12.);
+    let enter = f(LspOverlayMessage::HoverEntered);
+    let exit = f(LspOverlayMessage::HoverExited);
+    let copy_message = f(LspOverlayMessage::HoverCopy);
+    let icon: Element<'_, M> = if let Some(started) = state.hover.copied_at {
+        let expired = f(LspOverlayMessage::HoverCopyExpired(started));
+        iced::widget::sensor(fa_icon_solid("check").size(13_f32))
+            .key(started)
+            .delay(Duration::from_secs(2))
+            .on_show(move |_| expired.clone())
+            .into()
     } else {
-        max_line_width
+        fa_icon("copy").size(13_f32).into()
     };
-    let hover_width = content_width + hover_padding * 2.0;
-
-    let palette = theme.palette();
-    let markdown_settings = markdown::Settings::with_text_size(
-        font_size,
-        markdown::Style::from_palette(palette),
-    );
-
-    let entered_for_map = msg_entered.clone();
-    let entered_for_enter = msg_entered.clone();
-    let entered_for_move = msg_entered;
-
-    let hover_content = scrollable(
-        container(
-            markdown::view(&state.hover_items, markdown_settings)
-                .map(move |_| entered_for_map.clone()),
-        )
-        .width(Length::Fixed(hover_width))
-        .padding(hover_padding),
-    )
-    .height(Length::Fixed(scroll_height))
-    .width(Length::Fixed(hover_width))
-    .style(|theme: &Theme, _status| {
-        let palette = theme.extended_palette();
-        scrollable::Style {
-            container: container::Style {
-                background: Some(Background::Color(Color::TRANSPARENT)),
-                ..container::Style::default()
-            },
-            vertical_rail: lsp_scrollable_rail(palette),
-            horizontal_rail: lsp_scrollable_rail(palette),
-            gap: None,
-            auto_scroll: scrollable::AutoScroll {
-                background: Color::TRANSPARENT.into(),
-                border: Border::default(),
-                shadow: Shadow::default(),
-                icon: Color::TRANSPARENT,
-            },
-        }
-    });
-
-    let hover_box = container(column![hover_content])
-        .width(Length::Shrink)
-        .style(|theme: &Theme| {
-            let palette = theme.extended_palette();
-            container::Style {
-                background: Some(iced::Background::Color(
-                    palette.background.weak.color,
-                )),
-                border: iced::Border {
-                    color: palette.primary.weak.color,
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
+    let copied = state.hover.copied_at.is_some();
+    let copy = button(container(icon).center(22))
+        .padding(0)
+        .on_press(copy_message.clone())
+        .style(move |theme: &Theme, status| {
+            let ink = if copied {
+                theme.palette().success
+            } else {
+                theme.palette().text
+            };
+            let alpha = match status {
+                button::Status::Hovered => 0.10,
+                button::Status::Pressed => 0.18,
+                _ => 0.,
+            };
+            button::Style {
+                text_color: ink.scale_alpha(if copied || alpha > 0. {
+                    1.
+                } else {
+                    0.72
+                }),
+                background: Some(ink.scale_alpha(alpha).into()),
+                border: iced::border::rounded(4),
                 ..Default::default()
             }
         });
-
-    let hover_box: Element<'_, M> = mouse_area(hover_box)
-        .on_enter(entered_for_enter)
-        .on_move(move |_| entered_for_move.clone())
-        .on_exit(msg_exited)
-        .into();
-
-    let hover_pos = state.hover_position.unwrap_or(Point::new(4.0, 4.0));
-    let viewport_scroll = editor.viewport_scroll();
-    let hover_pos =
-        Point::new(hover_pos.x, (hover_pos.y - viewport_scroll).max(0.0));
-    let viewport_height = editor.viewport_height();
-    let gap = 1.0;
-    let show_above = hover_pos.y >= scroll_height + gap;
-
-    let gap_x = (editor.char_width() * 0.5).max(2.0);
-    let right_x = hover_pos.x + gap_x;
-    let left_x = hover_pos.x - hover_width - gap_x;
-    let max_x = (viewport_width - hover_width - 4.0).max(0.0);
-
-    let offset_x = if right_x <= max_x {
-        right_x
-    } else if left_x >= 0.0 {
-        left_x
-    } else {
-        right_x.clamp(0.0, max_x)
-    };
-
-    let offset_y = if show_above {
-        (hover_pos.y - scroll_height - gap).max(0.0)
-    } else {
-        (hover_pos.y + line_height + gap).max(0.0).min(viewport_height)
-    };
-
-    *has_overlay = true;
-
-    container(
-        column![
-            Space::new().height(Length::Fixed(offset_y)),
-            row![Space::new().width(Length::Fixed(offset_x)), hover_box]
-        ]
-        .spacing(0)
-        .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    let menu_enter = f(LspOverlayMessage::HoverMenuHovered(true));
+    let menu_exit = f(LspOverlayMessage::HoverMenuHovered(false));
+    let body = text_editor(&state.hover.content)
+        .size(font_size)
+        .line_height(text::LineHeight::Absolute(line_height.into()))
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .height(Length::Shrink)
+        .max_height(height)
+        .padding(0)
+        .on_action(move |action| f(LspOverlayMessage::HoverAction(action)))
+        .key_binding(|key| {
+            use text_editor::Binding;
+            // Consume editing shortcuts while the tooltip has focus so
+            // typing or pasting cannot change the buffer underneath it.
+            Binding::from_key_press(key).map(|binding| match binding {
+                Binding::Copy
+                | Binding::Select(_)
+                | Binding::SelectAll
+                | Binding::Move(_)
+                | Binding::Unfocus => binding,
+                _ => Binding::Sequence(Vec::new()),
+            })
+        })
+        .highlight_with::<hover::Highlights>(
+            state.hover.lines.clone(),
+            hover::format,
+        )
+        .style(|theme, status| text_editor::Style {
+            background: Color::TRANSPARENT.into(),
+            border: Border::default(),
+            value: theme.palette().text,
+            selection: theme.palette().primary.scale_alpha(0.38),
+            ..text_editor::default(theme, status)
+        });
+    // Keep the text editor at a stable widget-tree position. Wrapping it
+    // after selection starts would lose both keyboard focus and drag state.
+    let mut body = stack![body];
+    if state.hover.content.selection().is_some_and(|s| !s.is_empty()) {
+        let translations = editor.translations;
+        let menu = iced_aw::ContextMenu::new(
+            Space::new().width(Length::Fill).height(Length::Fill),
+            move || {
+                let item = button(
+                    row![
+                        fa_icon("copy").size(12_f32),
+                        text(translations.context_menu_copy()).size(13),
+                        Space::new().width(Length::Fill),
+                        text(COPY_SHORTCUT).size(12),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 8])
+                .on_press(copy_message.clone())
+                .style(|theme: &Theme, status| {
+                    let ink = theme.palette().text;
+                    button::Style {
+                        text_color: ink,
+                        background: (status != button::Status::Active)
+                            .then(|| ink.scale_alpha(0.12).into()),
+                        border: iced::border::rounded(3),
+                        ..Default::default()
+                    }
+                });
+                mouse_area(container(item).padding(3).width(146).style(panel))
+                    .on_enter(menu_enter.clone())
+                    .on_exit(menu_exit.clone())
+                    .into()
+            },
+        )
+        .style(|_, _| iced_aw::style::context_menu::Style {
+            background: Color::TRANSPARENT.into(),
+        });
+        body = body.push(menu);
+    }
+    let card = container(row![body, copy].spacing(8))
+        .width(width)
+        .padding(iced::Padding { left: 10., right: 6., top: 7., bottom: 7. })
+        .style(panel);
+    let card =
+        iced::widget::opaque(mouse_area(card).on_enter(enter).on_exit(exit));
+    positioned(card, x, if above { top } else { bottom }, above)
 }
 
-/// Builds the auto-completion menu layer.
-fn build_completion_layer<'a, M: Clone + 'a>(
-    state: &'a LspOverlayState,
-    editor: &'a CodeEditor,
-    line_height: f32,
-    msg_closed: M,
-    msg_selected: Vec<M>,
-    has_overlay: &mut bool,
-) -> Element<'a, M> {
-    if !state.completion_visible
-        || state.completion_items.is_empty()
-        || state.completion_suppressed
-    {
-        return empty_overlay();
-    }
-
-    let visible_count = state.completion_items.len().min(MAX_COMPLETION_ITEMS);
-    let menu_height = COMPLETION_HEADER_HEIGHT
-        + (visible_count as f32 * COMPLETION_ITEM_HEIGHT)
-        + (COMPLETION_PADDING * 2.0);
-
-    let cursor_pos = state.completion_position.unwrap_or(Point::new(4.0, 4.0));
-    let viewport_width = editor.viewport_width();
-    let viewport_height = editor.viewport_height();
-    let viewport_scroll = editor.viewport_scroll();
-
-    let menu_width = COMPLETION_MENU_WIDTH.min(viewport_width - 8.0);
-    let adjusted_y = (cursor_pos.y - viewport_scroll).max(0.0);
-    let space_below = viewport_height - adjusted_y - line_height;
-    let show_above =
-        space_below < menu_height + 4.0 && adjusted_y >= menu_height + 4.0;
-
-    let offset_x = cursor_pos.x.min(viewport_width - menu_width - 4.0).max(4.0);
-    let offset_y = if show_above {
-        (adjusted_y - menu_height - 4.0).max(0.0)
+pub(super) fn accent(theme: &Theme) -> Color {
+    let p = theme.palette();
+    if theme.extended_palette().is_dark {
+        mix(p.primary, p.text, 0.27)
     } else {
-        adjusted_y + line_height + 4.0
-    };
+        iced::theme::palette::darken(p.primary, 0.12)
+    }
+}
 
-    let completion_elements: Vec<Element<'_, M>> = state
-        .completion_items
-        .iter()
-        .enumerate()
-        .zip(msg_selected)
-        .map(|((index, item), msg)| {
-            let is_selected = index == state.completion_selected;
+fn completion_icon(kind: Option<u8>, theme: &Theme) -> (&'static str, Color) {
+    let p = theme.palette();
+    match kind {
+        Some(2..=4) => ("cube", mix(accent(theme), p.danger, 0.38)),
+        Some(5 | 6 | 10) => ("square-minus", accent(theme)),
+        Some(7..=9 | 13 | 22) => ("cubes", p.warning),
+        Some(14 | 15) => ("code", p.success),
+        Some(17) => ("file", p.primary),
+        Some(19) => ("folder", p.warning),
+        Some(12 | 20 | 21) => ("diamond", p.success),
+        _ => ("font", p.text.scale_alpha(0.6)),
+    }
+}
+
+fn completion_layer<'a, M: Clone + 'a>(
+    state: &'a LspOverlayState,
+    editor: &CodeEditor,
+    theme: &Theme,
+    font_size: f32,
+    line_height: f32,
+    f: impl Fn(LspOverlayMessage) -> M,
+) -> Element<'a, M> {
+    let anchor = state.completion_position.unwrap_or(Point::ORIGIN);
+    let width = (font_size * 30.)
+        .clamp(280., 480.)
+        .min((editor.viewport_width() - 8.).max(1.));
+    let top = (anchor.y - editor.viewport_scroll())
+        .clamp(0., editor.viewport_height());
+    let bottom = top + line_height;
+    let below = (editor.viewport_height() - bottom).max(0.);
+    let desired = state.completion_items.len().min(MAX_COMPLETION_ITEMS) as f32
+        * COMPLETION_ITEM_HEIGHT;
+    let above = below < desired + 6. && top > below;
+    let height = desired.min(((if above { top } else { below }) - 6.).max(1.));
+    let x = anchor.x.clamp(0., (editor.viewport_width() - width - 4.).max(0.));
+    let p = theme.palette();
+    let query = state.completion_filter.to_ascii_lowercase();
+    let rows =
+        state.completion_items.iter().enumerate().map(|(index, label)| {
+            let item = state
+                .filtered_indices
+                .get(index)
+                .and_then(|i| state.metadata.get(*i));
+            let selected = index == state.completion_selected;
+            let (icon, color) =
+                completion_icon(item.and_then(|i| i.kind), theme);
+            let mut spans: Vec<text::Span<'_, ()>> = Vec::new();
+            if !query.is_empty()
+                && let Some(start) = label.to_ascii_lowercase().find(&query)
+            {
+                let end = start + query.len();
+                spans.push(span(&label[..start]));
+                spans.push(span(&label[start..end]).color(accent(theme)));
+                spans.push(span(&label[end..]));
+            } else {
+                spans.push(span(label.as_str()));
+            }
+            if let Some(detail) = item
+                .and_then(|i| i.detail.as_deref())
+                .and_then(|d| d.lines().next())
+                && detail != label
+            {
+                spans.push(
+                    span(format!("  {detail}")).color(p.text.scale_alpha(0.62)),
+                );
+            }
+            let label = rich_text(spans)
+                .font(iced::Font::MONOSPACE)
+                .size(font_size.clamp(11., 15.))
+                .wrapping(text::Wrapping::None)
+                .height(COMPLETION_ITEM_HEIGHT)
+                .align_y(iced::Alignment::Center);
             button(
-                text(item.clone())
-                    .size(12)
-                    .line_height(iced::widget::text::LineHeight::Relative(1.5)),
+                row![
+                    container(fa_icon_solid(icon).size(12_f32).color(color))
+                        .center(18),
+                    label
+                ]
+                .spacing(5)
+                .align_y(iced::Alignment::Center),
             )
-            .padding([2, 8])
+            .clip(true)
+            .padding([0, 5])
             .width(Length::Fill)
-            .on_press(msg)
-            .style(move |theme: &Theme, _status| {
-                let palette = theme.extended_palette();
-                if is_selected {
-                    button::Style {
-                        background: Some(iced::Background::Color(
-                            palette.primary.weak.color,
-                        )),
-                        text_color: Color::WHITE,
-                        ..Default::default()
-                    }
-                } else {
-                    button::Style {
-                        background: Some(iced::Background::Color(
-                            palette.background.weak.color,
-                        )),
-                        text_color: Color::WHITE,
-                        ..Default::default()
-                    }
+            .height(COMPLETION_ITEM_HEIGHT)
+            .on_press(f(LspOverlayMessage::CompletionSelected(index)))
+            .style(move |theme: &Theme, status| {
+                let p = theme.palette();
+                let alpha = match status {
+                    button::Status::Pressed => 0.19,
+                    _ if selected => 0.13,
+                    button::Status::Hovered => 0.07,
+                    _ => 0.,
+                };
+                button::Style {
+                    background: Some(p.text.scale_alpha(alpha).into()),
+                    text_color: p.text,
+                    border: Border {
+                        width: if selected { 1. } else { 0. },
+                        color: p.primary.scale_alpha(0.65),
+                        radius: 4.into(),
+                    },
+                    ..Default::default()
                 }
             })
             .into()
-        })
-        .collect();
-
-    let completion_box = scrollable(column(completion_elements).spacing(0))
-        .height(Length::Fixed(menu_height))
-        .width(Length::Fixed(menu_width))
-        .id(Id::new("completion_scrollable"))
-        .style(|theme: &Theme, _status| {
-            let palette = theme.extended_palette();
-            scrollable::Style {
-                container: container::Style {
-                    background: Some(iced::Background::Color(
-                        palette.background.weak.color,
-                    )),
-                    border: iced::Border {
-                        color: palette.primary.weak.color,
-                        width: 1.0,
-                        radius: SCROLLABLE_BORDER_RADIUS.into(),
-                    },
-                    ..Default::default()
-                },
-                vertical_rail: lsp_scrollable_rail(palette),
-                horizontal_rail: lsp_scrollable_rail(palette),
-                gap: None,
-                auto_scroll: scrollable::AutoScroll {
-                    background: Color::TRANSPARENT.into(),
-                    border: Border::default(),
-                    shadow: Shadow::default(),
-                    icon: Color::TRANSPARENT,
-                },
-            }
         });
-
-    *has_overlay = true;
-
-    let click_outside =
-        button(Space::new().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .on_press(msg_closed)
-            .style(|_theme: &Theme, _status| button::Style {
-                background: Some(Background::Color(Color::TRANSPARENT)),
-                ..Default::default()
-            });
-
-    let completion_content = container(
-        column![
-            Space::new().height(Length::Fixed(offset_y)),
-            row![Space::new().width(Length::Fixed(offset_x)), completion_box]
-        ]
-        .spacing(0)
+    let list = scrollable(column(rows))
+        .height(height)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(5).scroller_width(5),
+        ))
+        .id(Id::new("completion_scrollable"))
+        .style(|theme, status| scrollable::Style {
+            vertical_rail: crate::canvas_editor::render::view::scrollable_rail(
+                Color::TRANSPARENT,
+                theme.palette().text.scale_alpha(0.32),
+                3.,
+            ),
+            ..scrollable::default(theme, status)
+        });
+    let menu = container(list).width(width).padding(3).style(panel);
+    let outside = button(Space::new().width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    stack![click_outside, completion_content].into()
-}
-
-/// Creates the scrollable rail style used in LSP overlay panels.
-///
-/// Both the hover tooltip and the completion menu share the same rail appearance:
-/// a translucent background track with a primary-coloured scroller and no border.
-fn lsp_scrollable_rail(
-    palette: &iced::theme::palette::Extended,
-) -> scrollable::Rail {
-    crate::canvas_editor::render::view::scrollable_rail(
-        palette.background.weak.color,
-        palette.primary.weak.color,
-        SCROLLABLE_BORDER_RADIUS,
-    )
+        .height(Length::Fill)
+        .on_press(f(LspOverlayMessage::CompletionClosed))
+        .style(|_, _| button::Style::default());
+    stack![
+        outside,
+        positioned(menu.into(), x, if above { top } else { bottom }, above)
+    ]
+    .into()
 }
 
 /// Returns a zero-size placeholder element.
@@ -968,5 +1063,188 @@ mod tests {
         assert_eq!(state.selected_item(), Some("first"));
         state.navigate(1);
         assert_eq!(state.selected_item(), Some("second"));
+    }
+
+    #[test]
+    fn hover_uses_display_text_and_rejects_edits() {
+        let mut state = LspOverlayState::new();
+        state.show_hover(
+            "```lua\nfunction print(...any)\n```\n\n---\n\n输出到 `stdout`。"
+                .into(),
+        );
+        let expected = "function print(...any)\n\n输出到 stdout。";
+        assert_eq!(state.hover_copy_text(), expected);
+        state.hover_action(text_editor::Action::SelectAll);
+        state
+            .hover_action(text_editor::Action::Edit(text_editor::Edit::Delete));
+        assert_eq!(state.hover.content.selection().as_deref(), Some(expected));
+        state.show_hover("下一条".into());
+        assert_eq!(state.hover_copy_text(), "下一条");
+        state.clear_hover();
+        assert_eq!(state.hover_copy_text(), "");
+    }
+
+    #[test]
+    fn copy_feedback_is_scoped_to_the_current_hover() {
+        let mut state = LspOverlayState::new();
+        state.show_hover("first".into());
+        let _ = state.copy_hover::<()>();
+        assert!(state.hover.copied_at.is_some());
+        state.show_hover("second".into());
+        assert!(state.hover.copied_at.is_none());
+        let _ = state.copy_hover::<()>();
+        state.finish_hover_copy(Instant::now() - Duration::from_secs(1));
+        assert!(state.hover.copied_at.is_some());
+        state.clear_hover();
+        assert!(state.hover.copied_at.is_none());
+    }
+
+    #[test]
+    fn hover_drag_shortcut_menu_and_repeated_button_feedback()
+    -> Result<(), &'static str> {
+        use iced::advanced::{clipboard, renderer::Headless};
+        use iced::{Event, keyboard, mouse};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+
+        #[derive(Default)]
+        struct Clipboard(String);
+        impl clipboard::Clipboard for Clipboard {
+            fn read(&self, _: clipboard::Kind) -> Option<String> {
+                None
+            }
+            fn write(&mut self, _: clipboard::Kind, text: String) {
+                self.0 = text;
+            }
+        }
+        let mut clipboard = Clipboard::default();
+        let mut renderer =
+            iced::futures::executor::block_on(iced::Renderer::new(
+                iced::Font::DEFAULT,
+                14.0.into(),
+                Some("tiny-skia"),
+            ))
+            .ok_or("renderer unavailable")?;
+        let editor = CodeEditor::new("", "lua").with_viewport_height(320.);
+        let mut state = LspOverlayState::new();
+        state.set_hover_position(Point::ORIGIN);
+        state.show_hover("```lua\nprint(value)\n```\n\n中文文档".into());
+        let mut cache = Cache::new();
+        let button = Point::new(
+            measure_hover_width(&editor, &state.hover.plain) + 37.,
+            36.,
+        );
+        let mut copies = Vec::new();
+        let menu = Point::new(48., 49.);
+        let now = Instant::now();
+        let redraw = |ms| {
+            Event::Window(iced::window::Event::RedrawRequested(
+                now + Duration::from_millis(ms),
+            ))
+        };
+        let start = Point::new(11., 36.);
+        let end = Point::new(11., 56.);
+        let copy = keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character("c".into()),
+            modified_key: keyboard::Key::Character("c".into()),
+            physical_key: keyboard::key::Physical::Code(
+                keyboard::key::Code::KeyC,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::COMMAND,
+            text: None,
+            repeat: false,
+        };
+        for (position, event) in [
+            (
+                start,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ),
+            (end, Event::Mouse(mouse::Event::CursorMoved { position: end })),
+            (
+                end,
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ),
+            (end, Event::Keyboard(copy)),
+            (
+                start,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+            ),
+            (
+                start,
+                Event::Mouse(mouse::Event::ButtonReleased(
+                    mouse::Button::Right,
+                )),
+            ),
+            (menu, Event::Mouse(mouse::Event::CursorMoved { position: menu })),
+            (
+                menu,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ),
+            (
+                menu,
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ),
+            (button, redraw(0)),
+            (button, redraw(1500)),
+            (
+                button,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ),
+            (
+                button,
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ),
+            (button, redraw(1501)),
+            (button, redraw(2100)),
+            (button, redraw(3501)),
+        ] {
+            let view = view_lsp_overlay(
+                &state,
+                &editor,
+                &Theme::Dark,
+                14.,
+                20.,
+                |m| m,
+            );
+            let mut ui = UserInterface::build(
+                view,
+                iced::Size::new(640., 320.),
+                cache,
+                &mut renderer,
+            );
+            let mut messages = Vec::new();
+            let _ = ui.update(
+                std::slice::from_ref(&event),
+                mouse::Cursor::Available(position),
+                &mut renderer,
+                &mut clipboard,
+                &mut messages,
+            );
+            cache = ui.into_cache();
+            for message in messages {
+                match message {
+                    LspOverlayMessage::HoverAction(action) => {
+                        state.hover_action(action)
+                    }
+                    LspOverlayMessage::HoverCopy => {
+                        copies.push(state.hover_copy_text());
+                        let _ = state.copy_hover::<()>();
+                    }
+                    LspOverlayMessage::HoverCopyExpired(stamp) => {
+                        assert_eq!(event, redraw(3501));
+                        state.finish_hover_copy(stamp);
+                    }
+                    LspOverlayMessage::HoverMenuHovered(hovered) => {
+                        state.set_hover_menu_hovered(hovered)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(clipboard.0, "print(value)\n");
+        assert_eq!(copies, [clipboard.0.as_str(), clipboard.0.as_str()]);
+        assert!(state.hover.copied_at.is_none());
+        assert!(!state.hover.menu_hovered);
+        Ok(())
     }
 }

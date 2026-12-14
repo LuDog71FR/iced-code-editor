@@ -18,6 +18,7 @@
 mod chrome;
 mod dialogs;
 mod editing;
+mod minimap;
 mod sticky_scroll;
 
 use crate::app::{DemoApp, Message};

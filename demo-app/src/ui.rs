@@ -432,6 +432,7 @@ pub fn view_editor_pane<'a>(
             checkbox(toggle.is_enabled(editor))
                 .label(toggle.label())
                 .on_toggle(move |b| Message::ToggleEditor(editor_id, toggle, b))
+                .width(226)
                 .text_size(14)
                 .into()
         })
@@ -577,20 +578,26 @@ pub fn view_editor_pane<'a>(
     .style(button::secondary);
 
     let options_panel: Element<'_, Message> = if app.show_editor_options {
-        container(column(toggle_checkboxes).spacing(8).padding(10))
-            .style(|theme: &Theme| {
-                let palette = theme.extended_palette();
-                container::Style {
-                    background: Some(palette.background.weak.color.into()),
-                    border: iced::Border {
-                        color: palette.background.strong.color,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .into()
+        container(
+            row(toggle_checkboxes)
+                .spacing(10)
+                .padding(10)
+                .wrap()
+                .vertical_spacing(8),
+        )
+        .style(|theme: &Theme| {
+            let palette = theme.extended_palette();
+            container::Style {
+                background: Some(palette.background.weak.color.into()),
+                border: iced::Border {
+                    color: palette.background.strong.color,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
     } else {
         Space::new().into()
     };

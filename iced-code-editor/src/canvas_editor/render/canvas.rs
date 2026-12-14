@@ -68,8 +68,8 @@ impl canvas::Program<Message> for CodeEditor {
         };
 
         // Split rendering into two cached layers:
-        // - content: expensive, mostly static text/gutter rendering
-        // - overlay: frequently changing highlights and carets
+        // - content: expensive, mostly static text
+        // - overlay: frequently changing highlights, gutter and carets
         //
         // This keeps selection dragging and cursor blinking smooth by avoiding
         // invalidation of the text layer on every overlay update.
@@ -153,17 +153,6 @@ impl canvas::Program<Message> for CodeEditor {
                     }
                 });
 
-                // Draw line numbers in the gutter (no clip — fixed position)
-                for (idx, visual_line) in visual_lines_for_content
-                    .iter()
-                    .enumerate()
-                    .skip(start_idx)
-                    .take(end_idx.saturating_sub(start_idx))
-                {
-                    let y = idx as f32 * self.line_height;
-                    self.draw_line_numbers(frame, &ctx, visual_line, y);
-                }
-
                 // Highlighting outside a content render (sticky headers) is
                 // not bound by this frame's clock.
                 self.highlight_deadline.set(None);
@@ -188,6 +177,7 @@ impl canvas::Program<Message> for CodeEditor {
                         .get(),
                 };
 
+                let margin = self.gutter_columns().fold_markers;
                 for (idx, visual_line) in visual_lines_for_overlay
                     .iter()
                     .enumerate()
@@ -195,6 +185,15 @@ impl canvas::Program<Message> for CodeEditor {
                     .take(end_idx.saturating_sub(start_idx))
                 {
                     let y = idx as f32 * self.line_height;
+                    if !margin.is_empty() {
+                        self.draw_fold_chevron(
+                            frame,
+                            &ctx,
+                            visual_line,
+                            y,
+                            margin.start.midpoint(margin.end),
+                        );
+                    }
                     self.draw_current_line_highlight(
                         frame,
                         &ctx,
@@ -237,6 +236,7 @@ impl canvas::Program<Message> for CodeEditor {
     ) -> Option<Action<Message>> {
         if let Event::Window(iced::window::Event::RedrawRequested(now)) = event
         {
+            let fading = self.advance_fold_hover(*now);
             if self.has_focus()
                 && self.selection_scroll_speed().abs() > f32::EPSILON
             {
@@ -255,7 +255,7 @@ impl canvas::Program<Message> for CodeEditor {
             // Keep sequential highlight catch-up going: each content frame
             // parses a bounded slice, and nothing else asks for the next
             // frame while the user is idle.
-            if self.highlight_catch_up_pending.get() {
+            if fading || self.highlight_catch_up_pending.get() {
                 return Some(Action::request_redraw());
             }
         }
@@ -327,6 +327,100 @@ mod tests {
     use iced::{Point, Size};
 
     use super::*;
+
+    #[test]
+    fn active_number_follows_caret_without_rebuilding_content()
+    -> Result<(), &'static str> {
+        use iced::advanced::{
+            Renderer as _, graphics::geometry::Renderer as _,
+            renderer::Headless,
+        };
+        use iced::widget::canvas::Program as _;
+        let mut renderer =
+            iced::futures::executor::block_on(iced::Renderer::new(
+                iced::Font::DEFAULT,
+                14.0.into(),
+                Some("tiny-skia"),
+            ))
+            .ok_or("renderer unavailable")?;
+        let mut editor = CodeEditor::new("a\nb", "txt");
+        editor.set_line_numbers_enabled(true);
+        editor.set_folding_enabled(false);
+        editor.set_line_height(24.0);
+        let bounds = Rectangle::with_size(Size::new(160.0, 48.0));
+        for theme in [Theme::Dark, Theme::Light] {
+            let style = crate::theme::from_iced_theme(&theme);
+            editor.set_theme(style);
+            let mut gutter = |line| {
+                let _ = editor.set_cursor(line, 0);
+                renderer.reset(bounds);
+                for geometry in editor.draw(
+                    &None,
+                    &renderer,
+                    &theme,
+                    bounds,
+                    mouse::Cursor::Unavailable,
+                ) {
+                    renderer.draw_geometry(geometry);
+                }
+                let pixels = renderer.screenshot(
+                    Size::new(160, 48),
+                    1.0,
+                    style.gutter_background,
+                );
+                // Compare contrast in each row, excluding the code and caret.
+                let width = editor.gutter_width() as usize;
+                let contrast = |row: usize| {
+                    pixels
+                        .chunks(160 * 4)
+                        .skip(row * 24)
+                        .take(24)
+                        .flat_map(|scan| scan[..width * 4].chunks(4))
+                        .map(|pixel| pixel[0].abs_diff(pixels[0]))
+                        .max()
+                        .unwrap_or_default()
+                };
+                (contrast(0), contrast(1))
+            };
+            let first = gutter(0);
+            let second = gutter(1);
+            assert!(first.0 > second.0);
+            assert!(second.1 > first.1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fold_hover_reverses_smoothly_and_stops_requesting_frames() {
+        use iced::time::{Duration, Instant};
+        let editor = CodeEditor::new("fn a() {\n    body();\n}", "rs");
+        let start = Instant::now();
+        let tick = |ms| {
+            let now = start + Duration::from_millis(ms);
+            canvas::Program::<Message>::update(
+                &editor,
+                &mut None,
+                &Event::Window(iced::window::Event::RedrawRequested(now)),
+                Rectangle::with_size(Size::new(320.0, 160.0)),
+                mouse::Cursor::Unavailable,
+            )
+            .is_some()
+        };
+        editor.fold_hover.borrow_mut().go_mut(true, start);
+        assert!(tick(75));
+        let halfway = editor.fold_opacity.get();
+        assert!((0.45..0.55).contains(&halfway));
+        editor
+            .fold_hover
+            .borrow_mut()
+            .go_mut(false, start + Duration::from_millis(75));
+        assert!(tick(76));
+        assert!((editor.fold_opacity.get() - halfway).abs() < 0.01);
+        assert!(tick(150));
+        assert!(editor.fold_opacity.get() < halfway);
+        assert!(!tick(240));
+        assert!(editor.fold_opacity.get() < f32::EPSILON);
+    }
 
     fn editor_mouse_interaction(
         editor: &CodeEditor,

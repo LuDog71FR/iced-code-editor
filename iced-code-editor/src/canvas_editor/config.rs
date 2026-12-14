@@ -669,6 +669,19 @@ impl CodeEditor {
         self.sticky_scroll_enabled = enabled;
     }
 
+    /// Shows or hides the code minimap on the right. Hidden by default.
+    /// Clicking or dragging the overview scrolls without moving the caret.
+    ///
+    /// ```
+    /// use iced_code_editor::CodeEditor;
+    /// let mut editor = CodeEditor::new("fn main() {}", "rs");
+    /// editor.set_minimap_enabled(true);
+    /// assert!(editor.minimap_enabled());
+    /// ```
+    pub fn set_minimap_enabled(&mut self, enabled: bool) {
+        self.minimap_enabled = enabled;
+    }
+
     /// Enables or disables the matching-bracket/quote-pair highlight overlay.
     ///
     /// When enabled, placing the cursor next to a bracket (`(`, `)`, `[`,
@@ -745,7 +758,7 @@ impl CodeEditor {
         }
     }
 
-    /// Sets when fold markers (the `▼`/`▶` chevrons) are drawn in the gutter.
+    /// Sets when fold markers are drawn in the gutter.
     ///
     /// [`FoldMarkers::Never`] also frees the fold-marker column, so the text
     /// moves closer to the line numbers; blocks can still be folded with the
@@ -780,7 +793,7 @@ impl CodeEditor {
     /// use iced_code_editor::{CodeEditor, FoldMarkers};
     ///
     /// let editor = CodeEditor::new("fn main() {}", "rs");
-    /// assert_eq!(editor.fold_markers(), FoldMarkers::Always);
+    /// assert_eq!(editor.fold_markers(), FoldMarkers::OnGutterHover);
     /// ```
     pub fn fold_markers(&self) -> FoldMarkers {
         self.fold_markers

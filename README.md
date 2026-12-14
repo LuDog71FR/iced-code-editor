@@ -51,6 +51,7 @@ Screenshot of the demo application:
 - **Visible whitespace rendering** — spaces shown as `·`, tabs as `→`
 - **Indentation guides** — vertical lines marking each indentation level
 - **Inline color previews** — a swatch next to every `#rrggbb`, `0xrrggbb` or `rgb(…)` literal
+- **[Minimap](#minimap)** (off by default) with click, drag and wheel navigation
 - **Sticky scroll** — the headers of the enclosing blocks stay pinned above the viewport, and clicking one scrolls back to it
 - **Optional Vim mode** with Normal, Insert, Visual, and Visual Line modes
 
@@ -346,7 +347,7 @@ These shortcuts are active only when code folding is enabled:
 | **Ctrl + K** | Fold all blocks                                 |
 | **Ctrl + J** | Unfold all blocks                               |
 
-You can also click the fold chevrons (▼ / ▶) in the gutter to collapse or expand a block.
+You can also click the fold chevrons in the gutter to collapse or expand a block.
 When they are configured to appear only on hover (see
 [Fold markers](#fold-markers)), move the pointer over the gutter to reveal them.
 
@@ -676,7 +677,7 @@ The wrap column is measured in narrow-character columns and `Some(0)` is normali
 
 ### Enable/disable code folding
 
-Code folding is **enabled by default**. Foldable regions are detected from indentation: a line is a fold header when the following non-blank line is more deeply indented (language-agnostic, works for Rust, Python, YAML, etc.). When enabled, a fold margin with clickable chevrons (▼ expanded, ▶ collapsed) is shown in the gutter, and a `⋯` marker appears after a collapsed block header.
+Code folding is **enabled by default**. Foldable regions are detected from indentation: a line is a fold header when the following non-blank line is more deeply indented (language-agnostic, works for Rust, Python, YAML, etc.). When enabled, thin chevrons fade in as the pointer approaches the fold margin. They point down for expanded blocks and right for collapsed blocks. A `⋯` marker appears after a collapsed block header.
 
 ```rust
 // Disable code folding (chevrons hidden, all lines shown)
@@ -723,12 +724,12 @@ which side of the line numbers their column sits on:
 ```rust
 use iced_code_editor::{FoldMarkerPosition, FoldMarkers};
 
-// Default: chevrons always visible, between the line numbers and the text.
-editor.set_fold_markers(FoldMarkers::Always);
-
-// Show them only while the pointer is over the gutter. Collapsed blocks keep
-// their ▶ so hidden content stays discoverable.
+// Default: fade in near the fold column. Collapsed blocks keep their
+// right-pointing chevrons so hidden content stays discoverable.
 editor.set_fold_markers(FoldMarkers::OnGutterHover);
+
+// Keep all chevrons visible.
+editor.set_fold_markers(FoldMarkers::Always);
 
 // Never show them: their column is freed and the text moves closer to the
 // line numbers. Folding still works with the shortcuts and the API above.
@@ -739,6 +740,25 @@ editor.set_fold_marker_position(FoldMarkerPosition::BeforeLineNumbers);
 
 assert_eq!(editor.fold_marker_position(), FoldMarkerPosition::BeforeLineNumbers);
 ```
+
+### Minimap
+
+The minimap is **off by default**. In the demo, use **Options → Show minimap**
+for the active tab. The right-hand overview follows wrapping and folding.
+Click to jump, drag the shaded viewport, or scroll with the wheel. These
+gestures leave the caret and selection in place.
+
+```rust
+use iced_code_editor::CodeEditor;
+
+let mut editor = CodeEditor::new("fn main() {}", "rs")
+    .with_minimap_enabled(true);
+assert!(editor.minimap_enabled());
+editor.set_minimap_enabled(false);
+```
+
+The overview reuses cached syntax colors. Rows that have not been highlighted
+yet use the theme text color. Large files are sampled to fit the viewport.
 
 ### Enable/disable line numbers
 
@@ -1092,10 +1112,39 @@ Poll `LspEvent`s from the channel on each tick and update the overlay state:
 overlay.show_hover(text);
 
 // On LspEvent::Completion
-overlay.set_completions(items, cursor_position);
+overlay.set_completion_items(items, cursor_position);
 
 // On LspEvent::Diagnostics (see "Diagnostic underlines" below)
 editor.set_diagnostics(diagnostics);
+```
+
+The completion event carries `Vec<LspCompletion>` with a label and optional kind
+and detail. For a plain `Vec<String>`, use `overlay.set_completions` instead.
+
+Route these messages in your update function to enable read-only drag
+selection and scrolling. Right-click selected text to copy it. The copy button
+uses the selection or the whole tooltip and shows a checkmark for two seconds.
+The focused widget handles Cmd/Ctrl+C directly. Use `overlay.hover_engaged()`
+when deciding whether to hide a tooltip while its context menu is open.
+
+```rust
+match message {
+    LspOverlayMessage::HoverAction(action) => {
+        overlay.hover_action(action);
+        iced::Task::none()
+    }
+    LspOverlayMessage::HoverCopy => overlay.copy_hover(),
+    LspOverlayMessage::HoverCopyExpired(started) => {
+        overlay.finish_hover_copy(started);
+        iced::Task::none()
+    }
+    LspOverlayMessage::HoverMenuHovered(hovered) => {
+        overlay.set_hover_menu_hovered(hovered);
+        iced::Task::none()
+    }
+    // Handle hover entry, exit and completion messages here.
+    _ => iced::Task::none(),
+}
 ```
 
 #### Formatting the document
@@ -1286,7 +1335,7 @@ A full-featured demo application is included in the `demo-app` directory, showca
 
 - File operations (open, save, save as)
 - Theme switching
-- Fold markers shown on gutter hover (`FoldMarkers::OnGutterHover`)
+- Fold markers fade in near the fold margin (`FoldMarkers::OnGutterHover`)
 - Modified state tracking
 - Clipboard operations
 - Full keyboard navigation

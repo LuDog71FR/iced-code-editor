@@ -216,10 +216,10 @@ pub struct CodeEditor {
     pub(crate) fold_markers: folding::FoldMarkers,
     /// Which side of the line numbers the fold-marker column sits on.
     pub(crate) fold_marker_position: folding::FoldMarkerPosition,
-    /// Whether the pointer is over the gutter, for
-    /// [`folding::FoldMarkers::OnGutterHover`]. Updated from canvas events,
-    /// which only get `&self`.
-    pub(crate) gutter_hovered: Cell<bool>,
+    /// Reversible fade for expanded fold markers near the fold margin.
+    pub(crate) fold_hover: RefCell<iced::Animation<bool>>,
+    /// Last opacity used by the cached overlay.
+    pub(crate) fold_opacity: Cell<f32>,
     /// Header line indices of regions that are currently collapsed.
     pub(crate) collapsed_folds: HashSet<usize>,
     /// Monotonic revision counter for fold state.
@@ -280,6 +280,8 @@ pub struct CodeEditor {
     pub(crate) bracket_match_highlight_enabled: bool,
     /// Whether bracket-pair colorization (rainbow brackets) is enabled.
     pub(crate) bracket_pair_colorization_enabled: bool,
+    /// Whether the right-hand code overview is visible.
+    pub(crate) minimap_enabled: bool,
     /// Whether the headers of the enclosing blocks are pinned above the viewport.
     pub(crate) sticky_scroll_enabled: bool,
     /// Whether LSP support is enabled
@@ -611,6 +613,8 @@ pub enum Message {
     DuplicateLineDown,
     /// Ctrl+/: toggle line comments on the current line or primary selection.
     ToggleComment,
+    /// Scroll the viewport to a vertical pixel offset without moving the caret.
+    MinimapScroll(f32),
     /// Scroll back to the given logical line, whose sticky-scroll header was clicked.
     StickyScrollJump(usize),
 }
@@ -767,7 +771,12 @@ impl CodeEditor {
             folding_enabled: true,
             fold_markers: folding::FoldMarkers::default(),
             fold_marker_position: folding::FoldMarkerPosition::default(),
-            gutter_hovered: Cell::new(false),
+            fold_hover: RefCell::new(
+                iced::Animation::new(false)
+                    .duration(iced::time::Duration::from_millis(150))
+                    .easing(iced::animation::Easing::EaseInOutQuad),
+            ),
+            fold_opacity: Cell::new(0.0),
             collapsed_folds: HashSet::new(),
             fold_revision: 0,
             foldable_regions_cache: RefCell::new(None),
@@ -795,6 +804,7 @@ impl CodeEditor {
             virtual_text_enabled: true,
             bracket_match_highlight_enabled: true,
             bracket_pair_colorization_enabled: true,
+            minimap_enabled: false,
             sticky_scroll_enabled: true,
             lsp_enabled: true,
             lsp_client: None,

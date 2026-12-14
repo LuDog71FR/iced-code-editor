@@ -490,7 +490,9 @@ impl DemoApp {
         editor_id: EditorId,
         point: Point,
     ) {
-        // If hover is interactive (mouse is over the tooltip), check if we should dismiss
+        // The canvas only sees the pointer again once it has left the
+        // floating menu, including dismissal with Escape.
+        self.lsp_overlay.set_hover_menu_hovered(false);
         if self.lsp_overlay.hover_interactive {
             if !self.lsp_overlay.hover_visible
                 || self.lsp_overlay_editor != Some(editor_id)
@@ -608,7 +610,7 @@ impl DemoApp {
         // Check if we should auto-hide the hover tooltip
         if let Some(deadline) = self.lsp_hover_hide_deadline
             && now >= deadline
-            && !self.lsp_overlay.hover_interactive
+            && !self.lsp_overlay.hover_engaged()
         {
             self.clear_lsp_hover();
         }
@@ -829,7 +831,7 @@ impl DemoApp {
                             .and_then(|tab| tab.editor.cursor_screen_position())
                             .unwrap_or(iced::Point::new(4.0, 4.0));
 
-                        self.lsp_overlay.set_completions(items, position);
+                        self.lsp_overlay.set_completion_items(items, position);
 
                         if self.lsp_overlay_editor.is_none()
                             && self.lsp_overlay.completion_visible
@@ -1361,7 +1363,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         app.lsp_events = Some(rx);
         tx.send(LspEvent::Completion {
-            items: vec!["foo".to_string(), "bar".to_string()],
+            items: vec!["foo".into(), "bar".into()],
         })
         .unwrap();
 

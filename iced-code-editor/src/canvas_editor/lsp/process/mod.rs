@@ -12,6 +12,7 @@
 //! implementation the editor talks to.
 
 pub mod config;
+mod hover;
 pub mod overlay;
 
 mod pending;
@@ -120,8 +121,8 @@ pub enum LspEvent {
     },
     /// Completion items received from the LSP server.
     Completion {
-        /// List of completion label strings.
-        items: Vec<String>,
+        /// Labels and optional presentation metadata.
+        items: Vec<overlay::LspCompletion>,
     },
     /// Definition location received from the LSP server.
     Definition {

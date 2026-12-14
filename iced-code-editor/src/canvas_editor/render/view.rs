@@ -353,7 +353,9 @@ impl CodeEditor {
     ) -> Element<'_, Message> {
         let font = self.font;
         let font_size = self.font_size;
-        let line_number_color = self.style.line_number_color;
+        let line_number_color = self.line_number_color(
+            self.cursors.iter().any(|c| c.position.0 == line),
+        );
 
         let mut row = Row::new();
 
@@ -644,6 +646,12 @@ impl CodeEditor {
                 self.viewport_height()
             },
         );
+        let map_width = if self.minimap_enabled {
+            (size.width * 0.10).clamp(54.0, 120.0).min(size.width * 0.20)
+        } else {
+            0.0
+        };
+        let size = Size::new(size.width - map_width, size.height);
         self.viewport_width.set(size.width);
         let horizontal = if self.wrap_enabled {
             None
@@ -744,12 +752,19 @@ impl CodeEditor {
             .height(Length::Fill)
             .clip(true);
 
-        if self.wrap_enabled {
-            editor_container.into()
-        } else {
-            // Preserve the editor widget state when the bar appears or disappears.
-            Column::new().push(editor_container).extend(horizontal).into()
+        // Keep the scrollable in the same widget slot across toggles.
+        // The upper layer captures minimap presses before the code canvas
+        // interprets them as clicks outside the editor and releases focus.
+        let code = Column::new().push(editor_container).extend(horizontal);
+        let mut body = iced::widget::Stack::new()
+            .push(Row::new().push(code).push(Space::new().width(map_width)));
+        if map_width > 0.0 {
+            let map = Canvas::new(super::minimap::Minimap(self))
+                .width(map_width)
+                .height(Length::Fill);
+            body = body.push(container(map).align_right(Length::Fill));
         }
+        body.into()
     }
 }
 

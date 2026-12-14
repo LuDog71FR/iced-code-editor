@@ -275,29 +275,21 @@ impl CodeEditor {
             .then_some(visual_line.logical_line)
     }
 
-    /// Records whether the pointer is over the gutter.
-    ///
-    /// # Arguments
-    ///
-    /// * `position` - The pointer position in canvas coordinates, or `None`
-    ///   when it is outside the canvas
-    ///
-    /// # Returns
-    ///
-    /// `true` when the change alters what is drawn, i.e. the hover state
-    /// flipped under [`crate::FoldMarkers::OnGutterHover`]. The content layer,
-    /// where the markers are drawn, is then invalidated.
+    /// Trigger the fade slightly before the pointer reaches the clickable
+    /// column. Do not enlarge the fold hit target into the text or numbers.
     pub(crate) fn update_gutter_hover(&self, position: Option<Point>) -> bool {
-        let hovered =
-            position.is_some_and(|point| point.x < self.gutter_width());
-        let changed = self.gutter_hovered.replace(hovered) != hovered;
-        let redraw = changed
-            && self.folding_enabled
-            && self.fold_markers == crate::FoldMarkers::OnGutterHover;
-        if redraw {
-            self.content_cache.clear();
+        const REACH: f32 = 6.0;
+        let margin = self.gutter_columns().fold_markers;
+        let hovered = !margin.is_empty()
+            && position.is_some_and(|point| {
+                (margin.start - REACH..margin.end + REACH).contains(&point.x)
+            });
+        let mut fade = self.fold_hover.borrow_mut();
+        if fade.value() == hovered {
+            return false;
         }
-        redraw
+        fade.go_mut(hovered, iced::time::Instant::now());
+        self.fold_markers == crate::FoldMarkers::OnGutterHover
     }
 
     /// Handles mouse events (button presses, movement, releases).
@@ -317,19 +309,6 @@ impl CodeEditor {
         bounds: Rectangle,
         cursor: &mouse::Cursor,
     ) -> Option<Action<Message>> {
-        if matches!(
-            event,
-            mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft
-        ) && self.update_gutter_hover(cursor.position_in(bounds))
-            && !self.is_dragging
-            && !cursor.is_over(bounds)
-        {
-            // The pointer left the gutter by leaving the canvas: no message
-            // is published below, so ask for the redraw that hides the
-            // hover-only fold markers.
-            return Some(Action::request_redraw());
-        }
-
         match event {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 // A press outside the canvas means focus is moving to another
@@ -395,7 +374,12 @@ impl CodeEditor {
                         .and_capture()
                 })
             }
+            mouse::Event::CursorLeft => {
+                self.update_gutter_hover(None).then(Action::request_redraw)
+            }
             mouse::Event::CursorMoved { .. } => {
+                let position = cursor.position_in(bounds);
+                let changed = self.update_gutter_hover(position);
                 if self.is_dragging {
                     cursor.land().position().map(|position| {
                         Action::publish(Message::MouseDrag(iced::Point::new(
@@ -404,10 +388,10 @@ impl CodeEditor {
                         )))
                         .and_capture()
                     })
+                } else if let Some(position) = position {
+                    Some(Action::publish(Message::MouseHover(position)))
                 } else {
-                    cursor.position_in(bounds).map(|position| {
-                        Action::publish(Message::MouseHover(position))
-                    })
+                    changed.then(Action::request_redraw)
                 }
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
@@ -1093,7 +1077,11 @@ mod tests {
     #[test]
     fn test_gutter_hover_redraws_only_on_hover_mode_transitions() {
         let mut editor = CodeEditor::new("fn a() {\n    body\n}\n", "rs");
-        let gutter = Some(Point::new(5.0, 5.0));
+        editor.set_fold_markers(crate::FoldMarkers::Always);
+        let gutter = Some(Point::new(
+            editor.gutter_columns().fold_markers.start - 3.0,
+            5.0,
+        ));
         let text = Some(Point::new(editor.gutter_width() + 30.0, 5.0));
 
         // `Always` draws markers regardless of hover: nothing to redraw.
@@ -1101,7 +1089,11 @@ mod tests {
         assert!(!editor.update_gutter_hover(text));
 
         editor.set_fold_markers(crate::FoldMarkers::OnGutterHover);
-        assert!(editor.update_gutter_hover(gutter), "entering the gutter");
+        assert!(!editor.update_gutter_hover(Some(Point::new(5.0, 5.0))));
+        assert!(
+            editor.update_gutter_hover(gutter),
+            "approaching the fold margin"
+        );
         assert!(!editor.update_gutter_hover(gutter), "still in the gutter");
         assert!(editor.update_gutter_hover(text), "leaving to the text");
         assert!(editor.update_gutter_hover(gutter));
@@ -1116,14 +1108,14 @@ mod tests {
         let _ = editor.handle_mouse_event(
             &moved,
             MOUSE_BOUNDS,
-            &cursor_at(5.0, 5.0),
+            &cursor_at(editor.gutter_columns().fold_markers.start + 2.0, 5.0),
         );
-        assert!(editor.gutter_hovered.get());
+        assert!(editor.fold_hover.borrow().value());
 
         let action =
             editor.handle_mouse_event(&moved, MOUSE_BOUNDS, &cursor_outside());
 
-        assert!(!editor.gutter_hovered.get());
+        assert!(!editor.fold_hover.borrow().value());
         assert!(
             action.is_some(),
             "no message is published outside the canvas, so the markers \

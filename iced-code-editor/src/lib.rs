@@ -281,5 +281,5 @@ pub use canvas_editor::lsp::process::config::{
 
 #[cfg(all(feature = "lsp-process", not(target_arch = "wasm32")))]
 pub use canvas_editor::lsp::process::overlay::{
-    LspOverlayMessage, LspOverlayState, view_lsp_overlay,
+    LspCompletion, LspOverlayMessage, LspOverlayState, view_lsp_overlay,
 };

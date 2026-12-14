@@ -14,7 +14,7 @@ use crate::canvas_editor::features::{bracket_match, search};
 use crate::canvas_editor::{CodeEditor, measure_char_width};
 
 impl CodeEditor {
-    /// Draws the background highlight for the current line.
+    /// Draws the line number and the background highlight for active lines.
     ///
     /// # Arguments
     ///
@@ -29,8 +29,13 @@ impl CodeEditor {
         visual_line: &VisualLine,
         y: f32,
     ) {
-        if self.cursors.iter().any(|c| c.position.0 == visual_line.logical_line)
-        {
+        let active = self
+            .cursors
+            .iter()
+            .any(|c| c.position.0 == visual_line.logical_line);
+        // Both depend on the same caret positions and share the overlay cache.
+        self.draw_line_numbers(frame, ctx, visual_line, y, active);
+        if active {
             frame.fill_rectangle(
                 Point::new(ctx.gutter_width, y),
                 Size::new(ctx.bounds_width - ctx.gutter_width, ctx.line_height),
