@@ -347,7 +347,7 @@ These shortcuts are active only when code folding is enabled:
 | **Ctrl + K** | Fold all blocks                                 |
 | **Ctrl + J** | Unfold all blocks                               |
 
-You can also click the fold chevrons (▼ / ▶) in the gutter to collapse or expand a block.
+You can also click the fold chevrons in the gutter to collapse or expand a block.
 When they are configured to appear only on hover (see
 [Fold markers](#fold-markers)), move the pointer over the gutter to reveal them.
 
@@ -677,7 +677,7 @@ The wrap column is measured in narrow-character columns and `Some(0)` is normali
 
 ### Enable/disable code folding
 
-Code folding is **enabled by default**. Foldable regions are detected from indentation: a line is a fold header when the following non-blank line is more deeply indented (language-agnostic, works for Rust, Python, YAML, etc.). When enabled, a fold margin with clickable chevrons (▼ expanded, ▶ collapsed) is shown in the gutter, and a `⋯` marker appears after a collapsed block header.
+Code folding is **enabled by default**. Foldable regions are detected from indentation: a line is a fold header when the following non-blank line is more deeply indented (language-agnostic, works for Rust, Python, YAML, etc.). When enabled, thin chevrons fade in as the pointer approaches the fold margin. They point down for expanded blocks and right for collapsed blocks. A `⋯` marker appears after a collapsed block header.
 
 ```rust
 // Disable code folding (chevrons hidden, all lines shown)
@@ -724,12 +724,12 @@ which side of the line numbers their column sits on:
 ```rust
 use iced_code_editor::{FoldMarkerPosition, FoldMarkers};
 
-// Default: chevrons always visible, between the line numbers and the text.
-editor.set_fold_markers(FoldMarkers::Always);
-
-// Show them only while the pointer is over the gutter. Collapsed blocks keep
-// their ▶ so hidden content stays discoverable.
+// Default: fade in near the fold column. Collapsed blocks keep their
+// right-pointing chevrons so hidden content stays discoverable.
 editor.set_fold_markers(FoldMarkers::OnGutterHover);
+
+// Keep all chevrons visible.
+editor.set_fold_markers(FoldMarkers::Always);
 
 // Never show them: their column is freed and the text moves closer to the
 // line numbers. Folding still works with the shortcuts and the API above.
@@ -1306,7 +1306,7 @@ A full-featured demo application is included in the `demo-app` directory, showca
 
 - File operations (open, save, save as)
 - Theme switching
-- Fold markers shown on gutter hover (`FoldMarkers::OnGutterHover`)
+- Fold markers fade in near the fold margin (`FoldMarkers::OnGutterHover`)
 - Modified state tracking
 - Clipboard operations
 - Full keyboard navigation

@@ -216,10 +216,10 @@ pub struct CodeEditor {
     pub(crate) fold_markers: folding::FoldMarkers,
     /// Which side of the line numbers the fold-marker column sits on.
     pub(crate) fold_marker_position: folding::FoldMarkerPosition,
-    /// Whether the pointer is over the gutter, for
-    /// [`folding::FoldMarkers::OnGutterHover`]. Updated from canvas events,
-    /// which only get `&self`.
-    pub(crate) gutter_hovered: Cell<bool>,
+    /// Reversible fade for expanded fold markers near the fold margin.
+    pub(crate) fold_hover: RefCell<iced::Animation<bool>>,
+    /// Last opacity used by the cached overlay.
+    pub(crate) fold_opacity: Cell<f32>,
     /// Header line indices of regions that are currently collapsed.
     pub(crate) collapsed_folds: HashSet<usize>,
     /// Monotonic revision counter for fold state.
@@ -771,7 +771,12 @@ impl CodeEditor {
             folding_enabled: true,
             fold_markers: folding::FoldMarkers::default(),
             fold_marker_position: folding::FoldMarkerPosition::default(),
-            gutter_hovered: Cell::new(false),
+            fold_hover: RefCell::new(
+                iced::Animation::new(false)
+                    .duration(iced::time::Duration::from_millis(150))
+                    .easing(iced::animation::Easing::EaseInOutQuad),
+            ),
+            fold_opacity: Cell::new(0.0),
             collapsed_folds: HashSet::new(),
             fold_revision: 0,
             foldable_regions_cache: RefCell::new(None),

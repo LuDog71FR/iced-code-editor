@@ -353,7 +353,9 @@ impl CodeEditor {
     ) -> Element<'_, Message> {
         let font = self.font;
         let font_size = self.font_size;
-        let line_number_color = self.style.line_number_color;
+        let line_number_color = self.line_number_color(
+            self.cursors.iter().any(|c| c.position.0 == line),
+        );
 
         let mut row = Row::new();
 
