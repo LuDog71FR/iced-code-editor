@@ -24,36 +24,36 @@ Screenshot of the demo application:
 
 ## Features
 
-- **Syntax highlighting** for multiple programming languages via [syntect](https://github.com/trishume/syntect), with a choice of bundled syntax themes and per-token-kind color overrides (keys, strings, numbers, literals, comments, punctuation)
-- **Line numbers** with styled gutter
-- **Text selection** via mouse drag, Shift+Click and keyboard shortcuts
-- **Clipboard operations** (copy, paste)
-- **Undo/Redo** with smart command grouping and configurable history
+- **[Syntax highlighting](#syntax-theme-and-token-colors)** for multiple programming languages via [syntect](https://github.com/trishume/syntect), with a choice of bundled syntax themes and per-token-kind color overrides (keys, strings, numbers, literals, comments, punctuation)
+- **[Line numbers](#enabledisable-line-numbers)** with styled gutter
+- **[Text selection](#navigation)** via mouse drag, Shift+Click and keyboard shortcuts
+- **[Clipboard operations](#clipboard)** (copy, paste)
+- **[Undo/Redo](#undoredo)** with smart command grouping and configurable history
 - **Custom scrollbars** — thin, themed pill scrollers that stay faint until the pointer comes near
-- **Focus management** for multiple editors — a click outside an editor releases its keyboard focus
-- **Native Iced theme support** - Automatically adapts to all 23+ built-in Iced themes
-- **Line wrapping** to split long lines
-- **Code folding** to collapse/expand indentation-based blocks, with fold markers shown always, on gutter hover, or never, on either side of the line numbers
+- **[Focus management](#basic-example)** for multiple editors — a click outside an editor releases its keyboard focus
+- **[Native Iced theme support](#changing-themes)** - Automatically adapts to all 23+ built-in Iced themes
+- **[Line wrapping](#enabledisable-line-wrapping)** to split long lines
+- **[Code folding](#enabledisable-code-folding)** to collapse/expand indentation-based blocks, with fold markers shown always, on gutter hover, or never, on either side of the line numbers
 - **High performance** canvas-based rendering — large pastes, select-all and syntax highlighting of big files stay responsive
-- **Search and replace** text
-- **Command palette** (`Ctrl+Shift+P`) listing every editor action, extensible with the host application's own commands
-- **Language Server Protocol** (LSP) support
-- **Diagnostic underlines** with severity colors, including wrapped lines, and their messages on hover
-- **Virtual text** — text drawn inside a line without being in the buffer, such as LSP inlay hints, and hidden per editor on demand
-- **Range styles** — host-defined colors over the syntax highlighting, such as LSP semantic tokens
-- **Auto indentation** with custom indent style
-- **Auto-closing brackets/quotes** with surround selection
-- **Matching bracket/quote highlight** — highlights the paired bracket or quote next to the cursor
-- **Bracket-pair colorization** — colors each bracket by nesting depth (rainbow brackets)
-- **Multiple cursors** for simultaneous editing at multiple positions
-- **Move and duplicate lines** with keyboard shortcuts
-- **Toggle comment** on the current line or selection (`Ctrl+/`)
-- **Visible whitespace rendering** — spaces shown as `·`, tabs as `→`
-- **Indentation guides** — vertical lines marking each indentation level
-- **Inline color previews** — a swatch next to every `#rrggbb`, `0xrrggbb` or `rgb(…)` literal
+- **[Search and replace](#search-and-replace)** text
+- **[Command palette](#command-palette)** (`Ctrl+Shift+P`) listing every editor action, extensible with the host application's own commands
+- **[Language Server Protocol](#language-server-protocol-lsp)** (LSP) support
+- **[Diagnostic underlines](#diagnostic-underlines)** with severity colors, including wrapped lines, and their messages on hover
+- **[Virtual text](#virtual-text)** — text drawn inside a line without being in the buffer, such as LSP inlay hints, and hidden per editor on demand
+- **[Range styles](#range-styles)** — host-defined colors over the syntax highlighting, such as LSP semantic tokens
+- **[Auto indentation](#indentation)** with custom indent style
+- **[Auto-closing brackets/quotes](#auto-closing-bracketsquotes)** with surround selection
+- **[Matching bracket/quote highlight](#matching-bracketquote-highlight)** — highlights the paired bracket or quote next to the cursor
+- **[Bracket-pair colorization](#bracket-pair-colorization)** — colors each bracket by nesting depth (rainbow brackets)
+- **[Multiple cursors](#multiple-cursors)** for simultaneous editing at multiple positions
+- **[Move and duplicate lines](#editing)** with keyboard shortcuts
+- **[Toggle comment](#editing)** on the current line or selection (`Ctrl+/`)
+- **[Visible whitespace rendering](#visible-whitespace-rendering)** — spaces shown as `·`, tabs as `→`
+- **[Indentation guides](#indentation-guides)** — vertical lines marking each indentation level
+- **[Inline color previews](#inline-color-previews)** — a swatch next to every `#rrggbb`, `0xrrggbb` or `rgb(…)` literal
 - **[Minimap](#minimap)** (off by default) with click, drag and wheel navigation
-- **Sticky scroll** — the headers of the enclosing blocks stay pinned above the viewport, and clicking one scrolls back to it
-- **Optional Vim mode** with Normal, Insert, Visual, and Visual Line modes
+- **[Sticky scroll](#sticky-scroll)** — the headers of the enclosing blocks stay pinned above the viewport, and clicking one scrolls back to it
+- **Optional [Vim mode](#vim-mode)** with Normal, Insert, Visual, and Visual Line modes
 
 ## Quick Start
 
