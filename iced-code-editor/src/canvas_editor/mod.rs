@@ -148,7 +148,7 @@ pub struct CodeEditor {
     /// All cursor positions (multi-cursor support).
     pub(crate) cursors: cursor_set::CursorSet,
     /// Horizontal scroll offset in pixels, only used when wrap_enabled = false
-    pub(crate) horizontal_scroll_offset: f32,
+    pub(crate) horizontal_scroll_offset: Cell<f32>,
     /// Editor theme style
     pub(crate) style: Style,
     /// Syntax highlighting language
@@ -189,15 +189,13 @@ pub struct CodeEditor {
     pub(crate) max_content_width_cache: RefCell<Option<MaxContentWidthCache>>,
     /// Current viewport scroll position (Y offset)
     pub(crate) viewport_scroll: f32,
+    /// Layout can reduce the effective offset without a scroll notification.
+    pub(crate) max_vertical_scroll: Cell<f32>,
     /// Viewport height (visible area)
-    pub(crate) viewport_height: f32,
-    /// Viewport width (visible area)
-    pub(crate) viewport_width: f32,
-    /// Real canvas width last observed in `draw()`, used to decide whether the
-    /// horizontal scrollbar is needed without depending on vertical-scroll
-    /// notifications (which never fire for content that doesn't overflow
-    /// vertically — see issue #26).
-    pub(crate) last_canvas_width: Cell<f32>,
+    pub(crate) viewport_height: Cell<f32>,
+    /// Canvas width shared by drawing, hit testing and layout. Short documents
+    /// may never emit a scroll notification, so draw also updates this cell.
+    pub(crate) viewport_width: Cell<f32>,
     /// Command history for undo/redo
     pub(crate) history: CommandHistory,
     /// Whether we're currently grouping commands (for smart undo)
@@ -332,15 +330,8 @@ pub struct CodeEditor {
     pub(crate) line_height: f32,
     /// Character width in pixels
     pub(crate) char_width: f32,
-    /// Cached render window: the first visual line index included in the cache.
-    /// We keep a larger window than the currently visible range to avoid clearing
-    /// the canvas cache on every small scroll. Only when scrolling crosses the
-    /// window boundary do we re-window and clear the cache.
-    pub(crate) last_first_visible_line: usize,
-    /// Cached render window start line (inclusive)
-    pub(crate) cache_window_start_line: usize,
-    /// Cached render window end line (exclusive)
-    pub(crate) cache_window_end_line: usize,
+    /// Cached visual rows [start, end), including a margin for small scrolls.
+    pub(crate) cache_window: Cell<(usize, usize)>,
     /// Monotonic revision counter for buffer content.
     ///
     /// Any operation that changes the buffer must bump this counter to
@@ -750,7 +741,7 @@ impl CodeEditor {
             editor_id,
             buffer: TextBuffer::new(content),
             cursors: cursor_set::CursorSet::new((0, 0)),
-            horizontal_scroll_offset: 0.0,
+            horizontal_scroll_offset: Cell::new(0.0),
             style: crate::theme::from_iced_theme(&iced::Theme::TokyoNightStorm),
             syntax: syntax.to_string(),
             last_blink: Instant::now(),
@@ -763,9 +754,9 @@ impl CodeEditor {
             horizontal_scrollable_id: Id::unique(),
             max_content_width_cache: RefCell::new(None),
             viewport_scroll: 0.0,
-            viewport_height: 600.0, // Default, will be updated
-            viewport_width: 800.0,  // Default, will be updated
-            last_canvas_width: Cell::new(800.0),
+            max_vertical_scroll: Cell::new(f32::INFINITY),
+            viewport_height: Cell::new(600.0), // Default, will be updated
+            viewport_width: Cell::new(800.0),
             history: CommandHistory::new(100),
             is_grouping: false,
             wrap_enabled: true,
@@ -830,9 +821,7 @@ impl CodeEditor {
             // Initialize render window tracking for virtual scrolling:
             // these indices define the cached visual line window. The window is
             // expanded beyond the visible range to amortize redraws and keep scrolling smooth.
-            last_first_visible_line: 0,
-            cache_window_start_line: 0,
-            cache_window_end_line: 0,
+            cache_window: Cell::new((0, 0)),
             buffer_revision: 0,
             visual_lines_cache: RefCell::new(None),
             resolved_syntax: RefCell::new(None),
@@ -941,7 +930,7 @@ impl CodeEditor {
         self.cursors.set_single((0, 0));
         self.vim_state.reset();
         self.ime_preedit = None;
-        self.horizontal_scroll_offset = 0.0;
+        self.horizontal_scroll_offset.set(0.0);
         self.is_dragging = false;
         self.viewport_scroll = 0.0;
         self.history = CommandHistory::new(100);

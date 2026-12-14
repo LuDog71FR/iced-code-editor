@@ -512,7 +512,7 @@ impl CodeEditor {
     /// assert!((editor.viewport_height() - 480.0).abs() < f32::EPSILON);
     /// ```
     pub fn viewport_height(&self) -> f32 {
-        self.viewport_height
+        self.viewport_height.get()
     }
 
     /// Returns the current viewport width in pixels.
@@ -533,7 +533,7 @@ impl CodeEditor {
     /// assert!(editor.viewport_width() > 0.0);
     /// ```
     pub fn viewport_width(&self) -> f32 {
-        self.viewport_width
+        self.viewport_width.get()
     }
 
     /// Returns the current vertical scroll offset in pixels.
@@ -554,7 +554,7 @@ impl CodeEditor {
     /// assert!((editor.viewport_scroll() - 0.0).abs() < f32::EPSILON);
     /// ```
     pub fn viewport_scroll(&self) -> f32 {
-        self.viewport_scroll
+        self.viewport_scroll.min(self.max_vertical_scroll.get())
     }
 
     /// Sets the viewport height for the editor.
@@ -579,8 +579,8 @@ impl CodeEditor {
     ///     .with_viewport_height(500.0);
     /// ```
     #[must_use]
-    pub fn with_viewport_height(mut self, height: f32) -> Self {
-        self.viewport_height = height;
+    pub fn with_viewport_height(self, height: f32) -> Self {
+        self.viewport_height.set(height);
         self
     }
 

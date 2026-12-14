@@ -117,7 +117,7 @@ fn editor_config_indent_rendering_survives_wrap_fold_scroll_and_themes()
         editor.toggle_fold(0);
         assert_eq!(original, drawing(&editor, &renderer));
         editor.set_wrap_enabled(false);
-        editor.horizontal_scroll_offset = 7.0;
+        editor.horizontal_scroll_offset.set(7.0);
         editor.viewport_scroll = editor.line_height;
         editor.content_cache.clear();
         let scrolled = drawing(&editor, &renderer);

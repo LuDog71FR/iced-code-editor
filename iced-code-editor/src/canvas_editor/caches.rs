@@ -358,6 +358,11 @@ impl CodeEditor {
         gutter + 5.0 + max_line_width + 20.0
     }
 
+    /// Use the same wrap width for all consumers of the current canvas.
+    pub(crate) fn visual_lines(&self) -> Rc<Vec<wrapping::VisualLine>> {
+        self.visual_lines_cached(self.viewport_width())
+    }
+
     /// Returns wrapped "visual lines" for the current buffer and layout, with memoization.
     ///
     /// The editor frequently needs the wrapped view of the buffer:

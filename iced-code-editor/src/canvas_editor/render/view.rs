@@ -21,7 +21,6 @@ use crate::canvas_editor::features::sticky_scroll;
 use crate::canvas_editor::input::ime_requester::ImeRequester;
 use crate::canvas_editor::virtual_text::LineRun;
 use crate::canvas_editor::{CodeEditor, Message, TAB_WIDTH};
-use std::rc::Rc;
 
 /// Horizontal gap in pixels between the gutter and the code text, matching the
 /// offset the canvas text layer uses so pinned headers line up with the code.
@@ -37,6 +36,8 @@ const SCROLLBAR_WIDTH: f32 = 8.0;
 const SCROLLER_WIDTH: f32 = 6.0;
 /// Space in pixels between the scrollbar and the editor's edge.
 const SCROLLBAR_MARGIN: f32 = 2.0;
+
+const HORIZONTAL_BAR_HEIGHT: f32 = 12.0;
 
 /// The canvas editor's scrollbar: a thin pill, away from the edge.
 fn canvas_scrollbar() -> scrollable::Scrollbar {
@@ -98,26 +99,6 @@ fn canvas_scrollbar_style(
 }
 
 impl CodeEditor {
-    /// Calculates visual lines and canvas height for the editor.
-    ///
-    /// Returns a tuple of (visual_lines, canvas_height) where:
-    /// - visual_lines: The visual line mapping with wrapping applied
-    /// - canvas_height: The total height needed for the canvas
-    fn calculate_canvas_height(&self) -> (Rc<Vec<wrapping::VisualLine>>, f32) {
-        // Reuse memoized visual lines so view layout (canvas height + IME cursor rect)
-        // does not trigger repeated wrapping computation.
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
-        let total_visual_lines = visual_lines.len();
-        let content_height = total_visual_lines as f32 * self.line_height;
-
-        // Use max of content height and viewport height to ensure the canvas
-        // always covers the visible area (prevents visual artifacts when
-        // content is shorter than viewport after reset/file change)
-        let canvas_height = content_height.max(self.viewport_height);
-
-        (visual_lines, canvas_height)
-    }
-
     /// Creates the scrollable style function with custom colors.
     ///
     /// Returns a style function that configures the scrollbar appearance.
@@ -160,12 +141,7 @@ impl CodeEditor {
 
     /// Decides whether the horizontal scrollbar should be shown: wrap must be
     /// disabled, and the widest line must not fit in the real, last-observed
-    /// canvas width (`last_canvas_width`, refreshed every `draw()` call).
-    ///
-    /// This intentionally does not use `viewport_width`, which is only
-    /// corrected via vertical-scroll notifications and can stay stuck at its
-    /// default for content that never overflows vertically — e.g. right after
-    /// [`CodeEditor::reset`] loads a short file with a very wide line (issue #26).
+    /// canvas width, even for short documents that never scroll (issue #26).
     ///
     /// # Arguments
     ///
@@ -178,7 +154,7 @@ impl CodeEditor {
         &self,
         max_content_width: f32,
     ) -> bool {
-        !self.wrap_enabled && max_content_width > self.last_canvas_width.get()
+        !self.wrap_enabled && max_content_width > self.viewport_width()
     }
 
     /// Creates the horizontal scrollbar element when wrap is disabled and content overflows.
@@ -206,7 +182,7 @@ impl CodeEditor {
         )
         .id(self.horizontal_scrollable_id.clone())
         .width(Length::Fill)
-        .height(Length::Fixed(12.0))
+        .height(Length::Fixed(HORIZONTAL_BAR_HEIGHT))
         .direction(scrollable::Direction::Horizontal(canvas_scrollbar()))
         .on_scroll(Message::HorizontalScrolled)
         .style(move |_theme, status| {
@@ -338,13 +314,13 @@ impl CodeEditor {
             let cursor_x = self.caret_content_x(
                 &visual_lines[cursor_visual],
                 self.cursors.primary_position().1,
-            ) - self.horizontal_scroll_offset;
+            ) - self.horizontal_scroll_offset.get();
 
             // Calculate visual Y position relative to the viewport
             // We subtract viewport_scroll because the content is scrolled up/down
             // but the cursor position sent to IME must be relative to the visible area
             let cursor_y = (cursor_visual as f32 * self.line_height)
-                - self.viewport_scroll;
+                - self.viewport_scroll();
 
             Rectangle::new(
                 iced::Point::new(cursor_x, cursor_y + 2.0),
@@ -484,7 +460,7 @@ impl CodeEditor {
         // entry is a *visual* line, so it must be mapped back to a logical one:
         // wrapping and collapsed folds make the two indices diverge.
         let first_visible =
-            (self.viewport_scroll / self.line_height).floor() as usize;
+            (self.viewport_scroll() / self.line_height).floor() as usize;
         let top_line = visual_lines.get(first_visible)?.logical_line;
 
         // `block_regions`, not `foldable_regions`: the blocks a line sits in
@@ -619,8 +595,78 @@ impl CodeEditor {
     /// }
     /// ```
     pub fn view(&self) -> Element<'_, Message> {
-        // Calculate canvas height and visual lines
-        let (visual_lines, canvas_height) = self.calculate_canvas_height();
+        // Search and Vim bars take their space before measuring the editor.
+        let editor_body: Element<'_, Message> =
+            iced::widget::responsive(move |size| self.editor_body(size)).into();
+
+        let editor_body = if self.search_state.is_open {
+            Column::new()
+                .push(search_dialog::view(
+                    &self.search_state,
+                    &self.translations,
+                    !self.vim_enabled,
+                    !self.goto_line_state.is_open
+                        && !self.command_palette_state.is_open,
+                ))
+                .push(editor_body)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            editor_body
+        };
+
+        if self.vim_enabled {
+            Column::new()
+                .push(editor_body)
+                .push(self.create_vim_status_bar())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            editor_body
+        }
+    }
+
+    fn editor_body(&self, size: Size) -> Element<'_, Message> {
+        // The vertical scrollbar overlays the canvas. Only the separate
+        // horizontal bar consumes space, and only unwrapped text needs it.
+        // A parent scrollable may leave one axis unbounded.
+        let size = Size::new(
+            if size.width.is_finite() {
+                size.width
+            } else {
+                self.viewport_width()
+            },
+            if size.height.is_finite() {
+                size.height
+            } else {
+                self.viewport_height()
+            },
+        );
+        self.viewport_width.set(size.width);
+        let horizontal = if self.wrap_enabled {
+            None
+        } else {
+            let width = self.max_content_width();
+            let offset = self.horizontal_scroll_offset.get();
+            self.horizontal_scroll_offset
+                .set(offset.min((width - size.width).max(0.0)));
+            self.create_horizontal_scrollbar(width)
+        };
+        let height = if horizontal.is_some() {
+            (size.height - HORIZONTAL_BAR_HEIGHT).max(0.0)
+        } else {
+            size.height
+        };
+        let visual_lines = self.visual_lines();
+        let canvas_height =
+            (visual_lines.len() as f32 * self.line_height).max(height);
+        // Iced clamps its translation but keeps its stored offset when all
+        // content fits. Mirror that behavior even when on_scroll is silent.
+        self.max_vertical_scroll.set((canvas_height - height).max(0.0));
+        self.viewport_height.set(height);
+        self.update_render_window();
 
         // Create scrollable containing the canvas, with the right-click menu
         // wrapped directly around it (see `with_context_menu`).
@@ -698,53 +744,11 @@ impl CodeEditor {
             .height(Length::Fill)
             .clip(true);
 
-        // When wrap is disabled, add a horizontal scrollbar below the editor.
-        let editor_body: Element<'_, Message> = if self.wrap_enabled {
+        if self.wrap_enabled {
             editor_container.into()
         } else {
-            // Measuring the widest line scans the entire buffer. It is only
-            // needed for the horizontal scrollbar, so never do that work while
-            // wrapping is enabled (the default), especially after every edit in
-            // a large file.
-            let max_content_width = self.max_content_width();
-            // A composition can temporarily create a scrollbar. Keep the
-            // editor in the same layout node so its widget state survives.
-            let column = Column::new().push(editor_container);
-            if let Some(h_scrollbar) =
-                self.create_horizontal_scrollbar(max_content_width)
-            {
-                column.push(h_scrollbar).into()
-            } else {
-                column.into()
-            }
-        };
-
-        let editor_body = if self.search_state.is_open {
-            Column::new()
-                .push(search_dialog::view(
-                    &self.search_state,
-                    &self.translations,
-                    !self.vim_enabled,
-                    !self.goto_line_state.is_open
-                        && !self.command_palette_state.is_open,
-                ))
-                .push(editor_body)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            editor_body
-        };
-
-        if self.vim_enabled {
-            Column::new()
-                .push(editor_body)
-                .push(self.create_vim_status_bar())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            editor_body
+            // Preserve the editor widget state when the bar appears or disappears.
+            Column::new().push(editor_container).extend(horizontal).into()
         }
     }
 }
@@ -872,7 +876,10 @@ mod tests {
         ))
         .ok_or("headless software renderer unavailable")?;
         let mut editor = CodeEditor::new(
-            "fn main() {\n    let needle = 1;\n    let value = needle;\n}",
+            &format!(
+                "fn main() {{\n    let needle = 1;\n    let value = needle;\n}}\n{}",
+                "// padding\n".repeat(30)
+            ),
             "rs",
         );
         let _ = editor.handle_open_search(replace);
@@ -896,8 +903,7 @@ mod tests {
             ),
         ] {
             editor.viewport_scroll = scroll;
-            let visual_lines =
-                editor.visual_lines_cached(editor.viewport_width);
+            let visual_lines = editor.visual_lines();
             assert_eq!(
                 editor.create_sticky_scroll_layer(&visual_lines).is_some(),
                 scroll > 0.0,
@@ -966,10 +972,10 @@ mod tests {
         // Regression test for issue #26: a prior real `draw()` call already
         // recorded the true (narrow) canvas width before `reset()` swaps in
         // wide content that never overflows vertically. The decision must use
-        // that observed width, not the stale `viewport_width` default.
+        // that observed width even without a scroll notification.
         let mut editor = CodeEditor::new("short\n", "rs");
         editor.wrap_enabled = false;
-        editor.last_canvas_width.set(200.0);
+        editor.viewport_width.set(200.0);
 
         let _ = editor
             .reset("a very very very long single line that clearly exceeds two hundred pixels of rendered width");
@@ -985,7 +991,7 @@ mod tests {
     fn test_should_show_horizontal_scrollbar_false_when_content_fits() {
         let mut editor = CodeEditor::new("short", "rs");
         editor.wrap_enabled = false;
-        editor.last_canvas_width.set(800.0);
+        editor.viewport_width.set(800.0);
 
         let max_content_width = editor.max_content_width();
         assert!(
@@ -1001,7 +1007,7 @@ mod tests {
             "rs",
         );
         editor.wrap_enabled = true;
-        editor.last_canvas_width.set(50.0);
+        editor.viewport_width.set(50.0);
 
         let max_content_width = editor.max_content_width();
         assert!(
@@ -1031,7 +1037,7 @@ mod tests {
         let mut editor =
             CodeEditor::new("fn main() {\n    let x = 1;\n}", "rs");
         editor.set_sticky_scroll_enabled(false);
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_none()
@@ -1042,7 +1048,7 @@ mod tests {
     fn test_sticky_layer_absent_without_enclosing_block() {
         // A flat buffer has no fold region, so nothing can be pinned.
         let editor = CodeEditor::new("a\nb\nc", "rs");
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_none()
@@ -1056,7 +1062,7 @@ mod tests {
             "fn main() {\n    let x = 1;\n    let y = 2;\n}",
             "rs",
         );
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_none()
@@ -1075,7 +1081,7 @@ mod tests {
         );
         editor.set_folding_enabled(false);
         editor.viewport_scroll = editor.line_height();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_some()
@@ -1099,7 +1105,7 @@ mod tests {
         )
         .with_wrap_column(Some(20));
 
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
         let continuation = visual_lines
             .iter()
             .position(|line| line.logical_line == 2 && line.segment_index == 1)
@@ -1110,7 +1116,7 @@ mod tests {
         );
 
         editor.viewport_scroll = continuation as f32 * editor.line_height();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_some(),
@@ -1130,7 +1136,7 @@ mod tests {
         // Scroll so the second line is the topmost visible one, putting the
         // viewport inside the `fn` block.
         editor.viewport_scroll = editor.line_height();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         assert!(
             editor.create_sticky_scroll_layer(visual_lines.as_ref()).is_some()
@@ -1197,3 +1203,7 @@ mod option_sticky_tests;
 #[cfg(test)]
 #[path = "search_focus_tests.rs"]
 mod search_focus_tests;
+
+#[cfg(test)]
+#[path = "resize_tests.rs"]
+mod resize_tests;

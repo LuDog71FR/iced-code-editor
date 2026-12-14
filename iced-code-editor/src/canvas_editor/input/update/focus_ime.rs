@@ -22,12 +22,11 @@ impl CodeEditor {
     }
 
     fn clamp_composition_scroll(&mut self) {
-        if !self.wrap_enabled && self.horizontal_scroll_offset > 0.0 {
-            let max_offset = (self.max_content_width()
-                - self.last_canvas_width.get())
-            .max(0.0);
-            self.horizontal_scroll_offset =
-                self.horizontal_scroll_offset.min(max_offset);
+        if !self.wrap_enabled && self.horizontal_scroll_offset.get() > 0.0 {
+            let max_offset =
+                (self.max_content_width() - self.viewport_width()).max(0.0);
+            self.horizontal_scroll_offset
+                .set(self.horizontal_scroll_offset.get().min(max_offset));
         }
     }
 
@@ -101,9 +100,6 @@ impl CodeEditor {
                     .filter(|range| content.get((*range).clone()).is_some())
                     .cloned(),
             });
-            // A small document may have never emitted a scroll event. Use
-            // the real canvas width when mapping a wrapped composition.
-            self.viewport_width = self.last_canvas_width.get();
             self.clamp_composition_scroll();
         }
 
@@ -210,7 +206,9 @@ mod tests {
             }
             renderer
                 .screenshot(Size::new(500, 80), 2.0, Color::BLACK)
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
                 .filter(|(_, rgba)| {
                     rgba[0] > 150 && rgba[1] < 40 && rgba[2] > 150
@@ -253,18 +251,18 @@ mod tests {
         editor.focus_for_test();
         let original_width = editor.max_content_width();
         let canvas_width = original_width + editor.char_width;
-        editor.last_canvas_width.set(canvas_width);
+        editor.viewport_width.set(canvas_width);
 
         let _ = editor.update(&Message::ImePreedit("拼音".to_owned(), None));
         let composing_width = editor.max_content_width();
         assert!(editor.should_show_horizontal_scrollbar(composing_width));
-        editor.horizontal_scroll_offset = composing_width - canvas_width;
+        editor.horizontal_scroll_offset.set(composing_width - canvas_width);
 
         let _ = editor.update(&Message::ImeClosed);
         assert!(
             (editor.max_content_width() - original_width).abs() < f32::EPSILON
         );
-        assert!(editor.horizontal_scroll_offset.abs() < f32::EPSILON);
+        assert!(editor.horizontal_scroll_offset.get().abs() < f32::EPSILON);
     }
 
     #[test]

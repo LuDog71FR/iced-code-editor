@@ -285,8 +285,8 @@ mod tests {
             .map(|index| format!("line{index}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let mut editor = CodeEditor::new(&content, "py");
-        editor.viewport_height = editor.line_height * 3.0;
+        let editor = CodeEditor::new(&content, "py");
+        editor.viewport_height.set(editor.line_height * 3.0);
         editor
     }
 

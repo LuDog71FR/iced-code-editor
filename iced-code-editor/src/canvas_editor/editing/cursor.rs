@@ -204,8 +204,7 @@ impl CodeEditor {
                 } else {
                     ArrowDirection::Down
                 };
-                let visual_lines =
-                    self.visual_lines_cached(self.viewport_width);
+                let visual_lines = self.visual_lines();
                 for _ in 0..count {
                     let Some(next) = compute_next_position(
                         position,
@@ -440,7 +439,7 @@ impl CodeEditor {
         // Compute visual lines once — used by Up/Down movement for all cursors.
         // Reuse the memoized layout so that lines hidden by collapsed folds are
         // skipped during vertical navigation, exactly like in rendering.
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
 
         for cursor in self.cursors.as_mut_slice() {
             if let Some(new_pos) = compute_next_position(
@@ -481,7 +480,7 @@ impl CodeEditor {
 
         // Reuse memoized wrapping result for hit-testing. This avoids recomputing
         // visual lines on every mouse move/drag.
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
 
         if visual_line_idx >= visual_lines.len() {
             // Clicked beyond last line - move to end of document
@@ -493,8 +492,8 @@ impl CodeEditor {
         let visual_line = &visual_lines[visual_line_idx];
 
         // Calculate column within the segment, accounting for horizontal scroll
-        let x_in_text =
-            point.x - self.gutter_width() - 5.0 + self.horizontal_scroll_offset;
+        let x_in_text = point.x - self.gutter_width() - 5.0
+            + self.horizontal_scroll_offset.get();
 
         // Use correct width calculation for CJK support
         let line_content = self.buffer.line(visual_line.logical_line);
@@ -596,7 +595,7 @@ impl CodeEditor {
         line: usize,
         rows_above: usize,
     ) -> Task<Message> {
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
 
         let Some(visual_index) =
             WrappingCalculator::logical_to_visual(&visual_lines, line, 0)
@@ -622,7 +621,7 @@ impl CodeEditor {
     pub(crate) fn scroll_to_cursor(&self) -> Task<Message> {
         // Reuse memoized wrapping result so repeated scroll computations do not
         // trigger repeated visual line calculation.
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
 
         let pos = self.cursors.primary_position();
         let cursor_visual =
@@ -635,8 +634,8 @@ impl CodeEditor {
             pos.0 as f32 * self.line_height
         };
 
-        let viewport_top = self.viewport_scroll;
-        let viewport_bottom = self.viewport_scroll + self.viewport_height;
+        let viewport_top = self.viewport_scroll();
+        let viewport_bottom = self.viewport_scroll() + self.viewport_height();
 
         // Add margins to avoid cursor being exactly at edge
         let top_margin = self.line_height * 2.0;
@@ -651,7 +650,7 @@ impl CodeEditor {
             // Cursor is below viewport - scroll down
             Some(
                 cursor_y + self.line_height + bottom_margin
-                    - self.viewport_height,
+                    - self.viewport_height(),
             )
         } else {
             None
@@ -676,19 +675,20 @@ impl CodeEditor {
             };
 
             let left_boundary = self.gutter_width() + self.char_width;
-            let right_boundary = self.viewport_width - self.char_width * 2.0;
+            let right_boundary = self.viewport_width() - self.char_width * 2.0;
             let cursor_viewport_x =
-                cursor_content_x - self.horizontal_scroll_offset;
+                cursor_content_x - self.horizontal_scroll_offset.get();
 
             let new_h_offset = if cursor_viewport_x < left_boundary {
                 (cursor_content_x - left_boundary).max(0.0)
             } else if cursor_viewport_x > right_boundary {
                 cursor_content_x - right_boundary
             } else {
-                self.horizontal_scroll_offset // no change
+                self.horizontal_scroll_offset.get() // no change
             };
 
-            if (new_h_offset - self.horizontal_scroll_offset).abs() > 0.5 {
+            if (new_h_offset - self.horizontal_scroll_offset.get()).abs() > 0.5
+            {
                 scroll_to(
                     self.horizontal_scrollable_id.clone(),
                     scrollable::AbsoluteOffset { x: new_h_offset, y: 0.0 },
@@ -722,7 +722,7 @@ impl CodeEditor {
     ///
     /// The number of complete rows that fit in the viewport, at least 1.
     fn rows_per_page(&self) -> usize {
-        ((self.viewport_height / self.line_height) as usize).max(1)
+        ((self.viewport_height() / self.line_height) as usize).max(1)
     }
 
     /// Moves every cursor to the visual row given by `map_row`, clamped to the
@@ -742,7 +742,7 @@ impl CodeEditor {
     ///
     /// * `map_row` - Maps a cursor's current visual row to its target row.
     fn move_cursors_by_visual_row(&mut self, map_row: impl Fn(usize) -> usize) {
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
         let Some(last_row) = visual_lines.len().checked_sub(1) else {
             return; // No layout at all: nothing to page through.
         };
@@ -801,7 +801,7 @@ impl CodeEditor {
         line: usize,
         col: usize,
     ) -> Option<iced::Point> {
-        let visual_lines = self.visual_lines_cached(self.viewport_width);
+        let visual_lines = self.visual_lines();
         let visual_index =
             WrappingCalculator::logical_to_visual(&visual_lines, line, col)?;
         let x = self.caret_content_x(&visual_lines[visual_index], col);
@@ -1016,9 +1016,9 @@ mod tests {
         let long = "x".repeat(400);
         let content =
             (0..10).map(|_| long.clone()).collect::<Vec<_>>().join("\n");
-        let mut editor = CodeEditor::new(&content, "py");
-        editor.viewport_height = editor.line_height * 3.0;
-        editor.viewport_width = 300.0;
+        let editor = CodeEditor::new(&content, "py");
+        editor.viewport_height.set(editor.line_height * 3.0);
+        editor.viewport_width.set(300.0);
         editor
     }
 
@@ -1029,7 +1029,7 @@ mod tests {
         // one press moved the cursor as many screenfuls as the lines it
         // crossed happened to wrap: 45 rows here, in a viewport showing 3.
         let mut editor = wrapped_editor();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
         let rows_in_first_line =
             visual_lines.iter().filter(|row| row.logical_line == 0).count();
         assert!(
@@ -1053,7 +1053,7 @@ mod tests {
     #[test]
     fn test_page_up_moves_one_viewport_of_visual_rows() {
         let mut editor = wrapped_editor();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
 
         let start = &visual_lines[20];
         editor.cursors.primary_mut().position =
@@ -1070,7 +1070,7 @@ mod tests {
     #[test]
     fn test_paging_stops_at_the_last_visual_row() {
         let mut editor = wrapped_editor();
-        let visual_lines = editor.visual_lines_cached(editor.viewport_width);
+        let visual_lines = editor.visual_lines();
         let last = visual_lines.len() - 1;
 
         let start = &visual_lines[last];
@@ -1083,25 +1083,25 @@ mod tests {
 
     #[test]
     fn test_rows_per_page_counts_whole_rows_only() {
-        let mut editor = CodeEditor::new("line0\nline1", "py");
+        let editor = CodeEditor::new("line0\nline1", "py");
 
-        editor.viewport_height = editor.line_height * 3.0;
+        editor.viewport_height.set(editor.line_height * 3.0);
         assert_eq!(editor.rows_per_page(), 3);
 
         // Half a row at the bottom is not a row the user can page onto.
-        editor.viewport_height = editor.line_height * 3.5;
+        editor.viewport_height.set(editor.line_height * 3.5);
         assert_eq!(editor.rows_per_page(), 3);
 
         // A viewport too short for one row still pages by one, so the keys
         // are never silently inert.
-        editor.viewport_height = 0.0;
+        editor.viewport_height.set(0.0);
         assert_eq!(editor.rows_per_page(), 1);
     }
 
     #[test]
     fn test_page_down_still_moves_with_a_zero_height_viewport() {
         let mut editor = CodeEditor::new("line0\nline1\nline2", "py");
-        editor.viewport_height = 0.0;
+        editor.viewport_height.set(0.0);
         editor.cursors.primary_mut().position = (0, 0);
 
         editor.page_down();
