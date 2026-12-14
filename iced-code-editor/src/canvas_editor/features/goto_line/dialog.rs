@@ -1,52 +1,12 @@
 //! Compact go-to-line dialog UI.
 
-use iced::mouse;
-use iced::widget::canvas::{self, Canvas};
 use iced::widget::{Space, Stack, button, container, row, text, text_input};
-use iced::{Element, Event, Length, Rectangle, Renderer, Theme, keyboard};
+use iced::{Element, Length, keyboard};
 use iced_font_awesome::fa_icon_solid;
 
 use super::GotoLineState;
 use crate::canvas_editor::Message;
-
-/// Transparent top layer that lets Escape close the dialog before the focused
-/// text input consumes the key to merely unfocus itself.
-struct EscapeListener;
-
-impl canvas::Program<Message> for EscapeListener {
-    type State = ();
-
-    fn update(
-        &self,
-        _state: &mut Self::State,
-        event: &Event,
-        _bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
-        if matches!(
-            event,
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                ..
-            })
-        ) {
-            Some(canvas::Action::publish(Message::CloseGotoLine).and_capture())
-        } else {
-            None
-        }
-    }
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        _renderer: &Renderer,
-        _theme: &Theme,
-        _bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        Vec::new()
-    }
-}
+use crate::canvas_editor::features::key_listener;
 
 /// Builds the go-to-line input shown over the editor.
 pub(crate) fn view(
@@ -92,10 +52,11 @@ pub(crate) fn view(
 
     Stack::new()
         .push(dialog)
-        .push(
-            Canvas::new(EscapeListener)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
+        // Lets Escape close the dialog before the focused text input
+        // consumes the key to merely unfocus itself.
+        .push(key_listener::layer(|event| {
+            key_listener::is_named_press(event, keyboard::key::Named::Escape)
+                .then_some(Message::CloseGotoLine)
+        }))
         .into()
 }

@@ -503,20 +503,8 @@ impl CodeEditor {
 
         let old_line_count = cache.buffer_line_count;
         let new_line_count = self.buffer.line_count();
-        let start_line =
-            self.pre_edit_line.saturating_sub(1).min(old_line_count);
-        let old_end_line =
-            self.pre_edit_last_line.saturating_add(2).min(old_line_count);
-        let new_end_line = if new_line_count >= old_line_count {
-            old_end_line
-                .saturating_add(new_line_count - old_line_count)
-                .min(new_line_count)
-        } else {
-            old_end_line
-                .saturating_sub(old_line_count - new_line_count)
-                .max(start_line)
-                .min(new_line_count)
-        };
+        let (start_line, old_end_line, new_end_line) =
+            self.edited_line_bounds(old_line_count, new_line_count);
 
         let ime = self.ime_wrap();
         if cache
@@ -580,6 +568,34 @@ impl CodeEditor {
         cache.buffer_line_count = new_line_count;
     }
 
+    /// Returns `(start, old_end, new_end)`: the logical lines an edit may
+    /// have touched, as the half-open ranges `start..old_end` before the edit
+    /// and `start..new_end` after it.
+    ///
+    /// The span is the edit's pre-edit line range widened by one line above
+    /// and one below, clamped to the document. `new_end` follows `old_end` by
+    /// the change in line count, never below `start`.
+    pub(crate) fn edited_line_bounds(
+        &self,
+        old_line_count: usize,
+        new_line_count: usize,
+    ) -> (usize, usize, usize) {
+        let start = self.pre_edit_line.saturating_sub(1).min(old_line_count);
+        let old_end =
+            self.pre_edit_last_line.saturating_add(2).min(old_line_count);
+        let new_end = if new_line_count >= old_line_count {
+            old_end
+                .saturating_add(new_line_count - old_line_count)
+                .min(new_line_count)
+        } else {
+            old_end
+                .saturating_sub(old_line_count - new_line_count)
+                .max(start)
+                .min(new_line_count)
+        };
+        (start, old_end, new_end)
+    }
+
     /// Updates the horizontal-width index for the lines affected by an edit.
     ///
     /// This removes the final whole-file pass that used to happen after every
@@ -597,25 +613,13 @@ impl CodeEditor {
 
         let old_line_count = cache.line_widths.len();
         let new_line_count = self.buffer.line_count();
-        let start_line =
-            self.pre_edit_line.saturating_sub(1).min(old_line_count);
-        let old_end_line =
-            self.pre_edit_last_line.saturating_add(2).min(old_line_count);
+        let (start_line, old_end_line, new_end_line) =
+            self.edited_line_bounds(old_line_count, new_line_count);
         if start_line == 0 && old_end_line == old_line_count {
             *cache_guard = None;
             return;
         }
 
-        let new_end_line = if new_line_count >= old_line_count {
-            old_end_line
-                .saturating_add(new_line_count - old_line_count)
-                .min(new_line_count)
-        } else {
-            old_end_line
-                .saturating_sub(old_line_count - new_line_count)
-                .max(start_line)
-                .min(new_line_count)
-        };
         let old_widths = cache.line_widths[start_line..old_end_line].to_vec();
         let new_widths: Vec<f32> = (start_line..new_end_line)
             .map(|line| self.line_display_width(line))
@@ -636,6 +640,22 @@ impl CodeEditor {
 mod tests {
     use super::*;
     use crate::canvas_editor::Message;
+
+    #[test]
+    fn test_edited_line_bounds_widens_and_follows_line_count() {
+        let mut editor = CodeEditor::new("", "rs");
+        editor.pre_edit_line = 5;
+        editor.pre_edit_last_line = 5;
+
+        // Same line count: lines 4..7 on both sides.
+        assert_eq!(editor.edited_line_bounds(20, 20), (4, 7, 7));
+        // Two lines inserted: the new range grows by two.
+        assert_eq!(editor.edited_line_bounds(20, 22), (4, 7, 9));
+        // Five lines removed: the new range never ends before it starts.
+        assert_eq!(editor.edited_line_bounds(20, 15), (4, 7, 4));
+        // Clamped to a short document.
+        assert_eq!(editor.edited_line_bounds(6, 6), (4, 6, 6));
+    }
 
     #[test]
     fn test_resolved_syntax_hits_only_on_all_keys() {

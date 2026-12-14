@@ -1,17 +1,15 @@
 //! Command palette UI: filter input plus the filtered command list.
 
-use iced::mouse;
-use iced::widget::canvas::{self, Canvas};
 use iced::widget::{
     Space, Stack, button, column, container, row, scrollable, text, text_input,
 };
 use iced::{
-    Background, Border, Color, Element, Event, Length, Rectangle, Renderer,
-    Shadow, Theme, Vector, keyboard,
+    Background, Border, Color, Element, Length, Shadow, Theme, Vector, keyboard,
 };
 
 use super::{CommandPaletteState, PaletteEntry};
 use crate::canvas_editor::Message;
+use crate::canvas_editor::features::key_listener;
 use crate::canvas_editor::render::view::scrollable_rail;
 use crate::i18n::Translations;
 
@@ -108,52 +106,23 @@ const PALETTE_WIDTH: f32 = 560.0;
 /// Border radius shared by the palette frame and its scrollbar rail.
 const BORDER_RADIUS: f32 = 6.0;
 
-/// Transparent top layer that handles the keys the focused text input would
-/// otherwise swallow: Escape (which would merely unfocus it) and the arrow
-/// keys (which would move the caret inside the query instead of moving the
-/// highlight through the results).
-struct KeyListener;
-
-impl canvas::Program<Message> for KeyListener {
-    type State = ();
-
-    fn update(
-        &self,
-        _state: &mut Self::State,
-        event: &Event,
-        _bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
-        let Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) = event
-        else {
-            return None;
-        };
-
-        let message = match key {
-            keyboard::Key::Named(keyboard::key::Named::Escape) => {
-                Message::CloseCommandPalette
-            }
-            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
-                Message::CommandPaletteNavigate(true)
-            }
-            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
-                Message::CommandPaletteNavigate(false)
-            }
-            _ => return None,
-        };
-
-        Some(canvas::Action::publish(message).and_capture())
-    }
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        _renderer: &Renderer,
-        _theme: &Theme,
-        _bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        Vec::new()
+/// Maps the keys the focused text input would otherwise swallow: Escape
+/// (which would merely unfocus it) and the arrow keys (which would move the
+/// caret inside the query instead of moving the highlight through the
+/// results).
+fn palette_key_message(event: &keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed { key, .. } = event else { return None };
+    match key {
+        keyboard::Key::Named(keyboard::key::Named::Escape) => {
+            Some(Message::CloseCommandPalette)
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+            Some(Message::CommandPaletteNavigate(true))
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+            Some(Message::CommandPaletteNavigate(false))
+        }
+        _ => None,
     }
 }
 
@@ -275,7 +244,7 @@ pub(crate) fn view<'a>(
 
     Stack::new()
         .push(dialog)
-        .push(Canvas::new(KeyListener).width(Length::Fill).height(Length::Fill))
+        .push(key_listener::layer(palette_key_message))
         .into()
 }
 

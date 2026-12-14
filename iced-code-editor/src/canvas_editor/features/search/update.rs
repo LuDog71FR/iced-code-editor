@@ -169,10 +169,7 @@ impl CodeEditor {
             return Task::none();
         }
         let current = self.search_state.current_match();
-        let selections: Vec<_> = if self.search_state.whole_word
-            || self.search_state.use_regex
-            || self.search_state.query.contains('\n')
-        {
+        let selections: Vec<_> = if self.search_state.uses_pattern_engine() {
             super::pattern::find(&self.search_state, &self.buffer, None)
                 .unwrap_or_default()
                 .into_iter()
@@ -275,10 +272,7 @@ impl CodeEditor {
     /// A `Task<Message>` that scrolls to cursor after replacement
     pub(crate) fn handle_replace_all_msg(&mut self) -> Task<Message> {
         // Perform a fresh search to find ALL matches (ignoring the display limit)
-        let all_matches = if self.search_state.whole_word
-            || self.search_state.use_regex
-            || self.search_state.query.contains('\n')
-        {
+        let all_matches = if self.search_state.uses_pattern_engine() {
             super::pattern::find(&self.search_state, &self.buffer, None)
                 .unwrap_or_default()
                 .into_iter()

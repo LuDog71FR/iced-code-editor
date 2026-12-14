@@ -6,6 +6,7 @@ use super::icons::{self, Symbol};
 use super::shortcuts;
 use super::{MAX_MATCHES, SearchState};
 use crate::canvas_editor::Message;
+use crate::canvas_editor::features::key_listener;
 use crate::i18n::Translations;
 use iced::widget::{
     Space, Tooltip, button, column, container, row, text, text_editor,
@@ -168,49 +169,7 @@ pub fn view<'a>(
     ]
     .spacing(3)
     .align_y(Alignment::Center);
-    let query: Element<'a, Message> = if state.multiline {
-        text_editor(&state.search_content)
-            .id(state.search_input_id.clone())
-            .placeholder(tr.search_placeholder())
-            .on_action(Message::SearchInputAction)
-            .key_binding(editor_binding)
-            .style(|theme, status| {
-                let mut style = text_editor::default(theme, status);
-                style.background = iced::Color::TRANSPARENT.into();
-                style.border.width = 0.0;
-                style.placeholder = theme
-                    .extended_palette()
-                    .background
-                    .base
-                    .text
-                    .scale_alpha(0.55);
-                style
-            })
-            .size(12)
-            .padding(8)
-            .height(76)
-            .into()
-    } else {
-        text_input(&tr.search_placeholder(), &state.query)
-            .id(state.search_input_id.clone())
-            .on_input(Message::SearchQueryChanged)
-            .on_submit(Message::FindNext)
-            .size(12)
-            .padding([4, 8])
-            .style(|theme, status| {
-                let mut style = text_input::default(theme, status);
-                style.border.width = 0.0;
-                style.placeholder = theme
-                    .extended_palette()
-                    .background
-                    .base
-                    .text
-                    .scale_alpha(0.55);
-                style.background = iced::Color::TRANSPARENT.into();
-                style
-            })
-            .into()
-    };
+    let query = query_input(state, tr, Field::Search);
     let height = if state.multiline { 80.0 } else { FIELD_HEIGHT };
     let field = container(
         row![
@@ -303,49 +262,7 @@ pub fn view<'a>(
     let first = row![field, actions].spacing(6).align_y(Alignment::Start);
     let mut content = column![first].spacing(6);
     if state.is_replace_mode {
-        let replacement: Element<'a, Message> = if state.multiline {
-            text_editor(&state.replace_content)
-                .id(state.replace_input_id.clone())
-                .placeholder(tr.replace_placeholder())
-                .on_action(Message::ReplaceInputAction)
-                .key_binding(editor_binding)
-                .style(|theme, status| {
-                    let mut style = text_editor::default(theme, status);
-                    style.background = iced::Color::TRANSPARENT.into();
-                    style.border.width = 0.0;
-                    style.placeholder = theme
-                        .extended_palette()
-                        .background
-                        .base
-                        .text
-                        .scale_alpha(0.55);
-                    style
-                })
-                .size(12)
-                .padding(8)
-                .height(76)
-                .into()
-        } else {
-            text_input(&tr.replace_placeholder(), &state.replace_with)
-                .id(state.replace_input_id.clone())
-                .on_input(Message::ReplaceQueryChanged)
-                .on_submit(Message::ReplaceNext)
-                .size(12)
-                .padding([4, 8])
-                .style(|theme, status| {
-                    let mut style = text_input::default(theme, status);
-                    style.border.width = 0.0;
-                    style.placeholder = theme
-                        .extended_palette()
-                        .background
-                        .base
-                        .text
-                        .scale_alpha(0.55);
-                    style.background = iced::Color::TRANSPARENT.into();
-                    style
-                })
-                .into()
-        };
+        let replacement = query_input(state, tr, Field::Replace);
         content = content.push(
             row![
                 container(replacement)
@@ -401,65 +318,117 @@ pub fn view<'a>(
             }
         },
     );
+    let replace = state.is_replace_mode;
     iced::widget::Stack::new()
         .push(toolbar)
-        .push(
-            iced::widget::canvas::Canvas::new(SearchKeyListener {
-                replace: state.is_replace_mode,
-                enabled: shortcuts_enabled,
-            })
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .into()
-}
-
-struct SearchKeyListener {
-    replace: bool,
-    enabled: bool,
-}
-impl iced::widget::canvas::Program<Message> for SearchKeyListener {
-    type State = ();
-    fn update(
-        &self,
-        _: &mut (),
-        event: &iced::Event,
-        _: iced::Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Option<iced::widget::canvas::Action<Message>> {
-        if !self.enabled {
-            return None;
-        }
-        if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key,
-            modified_key,
-            modifiers,
-            ..
-        }) = event
-            && let Some(message) = shortcuts::resolve(
+        .push(key_listener::layer(move |event| {
+            let iced::keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                modifiers,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            if !shortcuts_enabled {
+                return None;
+            }
+            shortcuts::resolve(
                 key,
                 modified_key,
                 *modifiers,
-                self.replace,
+                replace,
                 cfg!(target_os = "macos"),
             )
-        {
-            return Some(
-                iced::widget::canvas::Action::publish(message).and_capture(),
-            );
-        }
-        None
+        }))
+        .into()
+}
+
+/// Which of the dialog's two text fields to build.
+#[derive(Clone, Copy)]
+enum Field {
+    /// The search query.
+    Search,
+    /// The replacement text.
+    Replace,
+}
+
+/// Builds the search or replace text field: a multi-line editor in
+/// multi-line mode, a single-line input otherwise.
+fn query_input<'a>(
+    state: &'a SearchState,
+    tr: &Translations,
+    field: Field,
+) -> Element<'a, Message> {
+    let id = match field {
+        Field::Search => state.search_input_id.clone(),
+        Field::Replace => state.replace_input_id.clone(),
+    };
+    let placeholder = match field {
+        Field::Search => tr.search_placeholder(),
+        Field::Replace => tr.replace_placeholder(),
+    };
+    if state.multiline {
+        let (content, on_action): (_, fn(text_editor::Action) -> Message) =
+            match field {
+                Field::Search => {
+                    (&state.search_content, Message::SearchInputAction)
+                }
+                Field::Replace => {
+                    (&state.replace_content, Message::ReplaceInputAction)
+                }
+            };
+        text_editor(content)
+            .id(id)
+            .placeholder(placeholder)
+            .on_action(on_action)
+            .key_binding(editor_binding)
+            .style(|theme, status| {
+                let mut style = text_editor::default(theme, status);
+                style.background = iced::Color::TRANSPARENT.into();
+                style.border.width = 0.0;
+                style.placeholder = placeholder_color(theme);
+                style
+            })
+            .size(12)
+            .padding(8)
+            .height(76)
+            .into()
+    } else {
+        let (value, on_input, on_submit): (_, fn(String) -> Message, _) =
+            match field {
+                Field::Search => (
+                    &state.query,
+                    Message::SearchQueryChanged,
+                    Message::FindNext,
+                ),
+                Field::Replace => (
+                    &state.replace_with,
+                    Message::ReplaceQueryChanged,
+                    Message::ReplaceNext,
+                ),
+            };
+        text_input(&placeholder, value)
+            .id(id)
+            .on_input(on_input)
+            .on_submit(on_submit)
+            .size(12)
+            .padding([4, 8])
+            .style(|theme, status| {
+                let mut style = text_input::default(theme, status);
+                style.border.width = 0.0;
+                style.placeholder = placeholder_color(theme);
+                style.background = iced::Color::TRANSPARENT.into();
+                style
+            })
+            .into()
     }
-    fn draw(
-        &self,
-        _: &(),
-        _: &iced::Renderer,
-        _: &Theme,
-        _: iced::Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Vec<iced::widget::canvas::Geometry> {
-        Vec::new()
-    }
+}
+
+/// Dimmed text color for an empty field's placeholder.
+fn placeholder_color(theme: &Theme) -> iced::Color {
+    theme.extended_palette().background.base.text.scale_alpha(0.55)
 }
 
 fn field_style(theme: &Theme) -> container::Style {

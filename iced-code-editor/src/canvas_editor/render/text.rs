@@ -270,6 +270,27 @@ pub(super) struct RenderContext<'a> {
 }
 
 impl CodeEditor {
+    /// Builds the [`RenderContext`] shared by the content and overlay layers
+    /// from this editor's current font metrics and horizontal scroll.
+    pub(super) fn render_context<'a>(
+        &self,
+        visual_lines: &'a [VisualLine],
+        bounds_width: f32,
+        gutter_width: f32,
+    ) -> RenderContext<'a> {
+        RenderContext {
+            visual_lines,
+            bounds_width,
+            gutter_width,
+            line_height: self.line_height,
+            font_size: self.font_size,
+            full_char_width: self.full_char_width,
+            char_width: self.char_width,
+            font: self.font,
+            horizontal_scroll_offset: self.horizontal_scroll_offset.get(),
+        }
+    }
+
     /// Draws text content with syntax highlighting or plain text fallback.
     ///
     /// # Arguments
@@ -654,6 +675,26 @@ mod tests {
 
     use super::*;
     use crate::canvas_editor::{CHAR_WIDTH, FONT_SIZE, compare_floats};
+
+    #[test]
+    fn test_render_context_copies_editor_metrics() {
+        let editor = CodeEditor::new("x", "rs");
+        editor.horizontal_scroll_offset.set(12.0);
+        let ctx = editor.render_context(&[], 300.0, 40.0);
+
+        assert!(ctx.visual_lines.is_empty());
+        assert_eq!(compare_floats(ctx.bounds_width, 300.0), Ordering::Equal);
+        assert_eq!(compare_floats(ctx.gutter_width, 40.0), Ordering::Equal);
+        assert_eq!(
+            compare_floats(ctx.line_height, editor.line_height),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare_floats(ctx.horizontal_scroll_offset, 12.0),
+            Ordering::Equal
+        );
+        assert_eq!(ctx.font, editor.font);
+    }
 
     #[test]
     fn test_a_swatch_lands_on_the_segment_holding_the_literals_last_character()
