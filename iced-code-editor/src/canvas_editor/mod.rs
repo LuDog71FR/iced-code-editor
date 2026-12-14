@@ -280,6 +280,8 @@ pub struct CodeEditor {
     pub(crate) bracket_match_highlight_enabled: bool,
     /// Whether bracket-pair colorization (rainbow brackets) is enabled.
     pub(crate) bracket_pair_colorization_enabled: bool,
+    /// Whether the right-hand code overview is visible.
+    pub(crate) minimap_enabled: bool,
     /// Whether the headers of the enclosing blocks are pinned above the viewport.
     pub(crate) sticky_scroll_enabled: bool,
     /// Whether LSP support is enabled
@@ -611,6 +613,8 @@ pub enum Message {
     DuplicateLineDown,
     /// Ctrl+/: toggle line comments on the current line or primary selection.
     ToggleComment,
+    /// Scroll the viewport to a vertical pixel offset without moving the caret.
+    MinimapScroll(f32),
     /// Scroll back to the given logical line, whose sticky-scroll header was clicked.
     StickyScrollJump(usize),
 }
@@ -795,6 +799,7 @@ impl CodeEditor {
             virtual_text_enabled: true,
             bracket_match_highlight_enabled: true,
             bracket_pair_colorization_enabled: true,
+            minimap_enabled: false,
             sticky_scroll_enabled: true,
             lsp_enabled: true,
             lsp_client: None,

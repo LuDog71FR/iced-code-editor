@@ -669,6 +669,19 @@ impl CodeEditor {
         self.sticky_scroll_enabled = enabled;
     }
 
+    /// Shows or hides the code minimap on the right. Hidden by default.
+    /// Clicking or dragging the overview scrolls without moving the caret.
+    ///
+    /// ```
+    /// use iced_code_editor::CodeEditor;
+    /// let mut editor = CodeEditor::new("fn main() {}", "rs");
+    /// editor.set_minimap_enabled(true);
+    /// assert!(editor.minimap_enabled());
+    /// ```
+    pub fn set_minimap_enabled(&mut self, enabled: bool) {
+        self.minimap_enabled = enabled;
+    }
+
     /// Enables or disables the matching-bracket/quote-pair highlight overlay.
     ///
     /// When enabled, placing the cursor next to a bracket (`(`, `)`, `[`,

@@ -51,6 +51,7 @@ Screenshot of the demo application:
 - **Visible whitespace rendering** — spaces shown as `·`, tabs as `→`
 - **Indentation guides** — vertical lines marking each indentation level
 - **Inline color previews** — a swatch next to every `#rrggbb`, `0xrrggbb` or `rgb(…)` literal
+- **[Minimap](#minimap)** (off by default) with click, drag and wheel navigation
 - **Sticky scroll** — the headers of the enclosing blocks stay pinned above the viewport, and clicking one scrolls back to it
 - **Optional Vim mode** with Normal, Insert, Visual, and Visual Line modes
 
@@ -739,6 +740,25 @@ editor.set_fold_marker_position(FoldMarkerPosition::BeforeLineNumbers);
 
 assert_eq!(editor.fold_marker_position(), FoldMarkerPosition::BeforeLineNumbers);
 ```
+
+### Minimap
+
+The minimap is **off by default**. In the demo, use **Options → Show minimap**
+for the active tab. The right-hand overview follows wrapping and folding.
+Click to jump, drag the shaded viewport, or scroll with the wheel. These
+gestures leave the caret and selection in place.
+
+```rust
+use iced_code_editor::CodeEditor;
+
+let mut editor = CodeEditor::new("fn main() {}", "rs")
+    .with_minimap_enabled(true);
+assert!(editor.minimap_enabled());
+editor.set_minimap_enabled(false);
+```
+
+The overview reuses cached syntax colors. Rows that have not been highlighted
+yet use the theme text color. Large files are sampled to fit the viewport.
 
 ### Enable/disable line numbers
 
