@@ -220,6 +220,15 @@ impl CodeEditor {
 
             // UI update operations
             Message::Tick => self.handle_tick_msg(),
+            Message::MinimapScroll(y) => {
+                let y = y.clamp(0.0, self.max_vertical_scroll.get());
+                self.viewport_scroll = y;
+                self.update_render_window();
+                iced::widget::operation::scroll_to(
+                    self.scrollable_id.clone(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                )
+            }
             Message::Scrolled(viewport) => self.handle_scrolled_msg(*viewport),
             Message::HorizontalScrolled(viewport) => {
                 self.handle_horizontal_scrolled_msg(*viewport)

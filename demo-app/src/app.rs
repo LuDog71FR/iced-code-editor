@@ -19,10 +19,6 @@ use crate::types::EditorToggle;
 use crate::types::{EditorId, FontOption, Template};
 #[cfg(not(target_arch = "wasm32"))]
 use iced::mouse;
-#[cfg(not(target_arch = "wasm32"))]
-use iced::widget::Id;
-#[cfg(not(target_arch = "wasm32"))]
-use iced::widget::operation::focus;
 use iced::widget::text_editor;
 use iced::widget::text_editor::{Action, Edit, Motion};
 use iced::{Event, Subscription, Task, Theme, event, window};
@@ -627,7 +623,7 @@ greet("World")
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.lsp_overlay_editor == Some(_editor_id)
                     && self.lsp_overlay.hover_visible
-                    && !self.lsp_overlay.hover_interactive
+                    && !self.lsp_overlay.hover_engaged()
                 {
                     self.lsp_hover_hide_deadline = Some(
                         Instant::now()
@@ -651,6 +647,7 @@ greet("World")
                         && self.lsp_overlay.hover_visible
                     {
                         self.lsp_overlay.hover_interactive = false;
+                        self.lsp_overlay.set_hover_menu_hovered(false);
                         self.lsp_hover_hide_deadline = Some(
                             Instant::now()
                                 + Duration::from_millis(
@@ -699,11 +696,31 @@ greet("World")
                 match msg {
                     LspOverlayMessage::HoverEntered => {
                         self.lsp_overlay.hover_interactive = true;
+                        self.lsp_overlay.set_hover_menu_hovered(false);
                         self.lsp_hover_hide_deadline = None;
-                        for tab in &mut self.tabs {
-                            tab.editor.lose_focus();
+                        self.lsp_hover_pending = None;
+                        Task::none()
+                    }
+                    LspOverlayMessage::HoverAction(action) => {
+                        self.lsp_overlay.hover_action(action);
+                        Task::none()
+                    }
+                    LspOverlayMessage::HoverCopy => {
+                        // A menu can extend beyond the card. Ignore the old
+                        // exit deadline while showing the copy confirmation.
+                        if !self.lsp_overlay.hover_interactive {
+                            self.lsp_hover_hide_deadline =
+                                Some(Instant::now() + Duration::from_secs(2));
                         }
-                        focus(Id::new("lsp_hover_text_editor"))
+                        self.lsp_overlay.copy_hover()
+                    }
+                    LspOverlayMessage::HoverCopyExpired(started) => {
+                        self.lsp_overlay.finish_hover_copy(started);
+                        Task::none()
+                    }
+                    LspOverlayMessage::HoverMenuHovered(hovered) => {
+                        self.lsp_overlay.set_hover_menu_hovered(hovered);
+                        Task::none()
                     }
                     LspOverlayMessage::HoverExited => {
                         self.lsp_overlay.hover_interactive = false;

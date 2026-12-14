@@ -804,12 +804,12 @@ and number drawing (`render/gutter.rs`), fold clicks
 row. `Never` makes `fold_margin_width()` return 0, so the column is freed (the
 visual-lines cache is keyed on the gutter width) and no click target remains.
 
-`OnGutterHover` needs the pointer position during `&self` canvas events, so
-`gutter_hovered` is a `Cell<bool>` updated by `update_gutter_hover`. It
-invalidates the content layer (where chevrons are drawn) only when the hover
-state flips in that mode. When the pointer leaves the canvas no message is
-published, so `handle_mouse_event` returns an explicit `request_redraw` to hide
-the markers. Collapsed headers keep their `▶` in every mode except `Never`.
+The default `OnGutterHover` mode starts a 150 ms fade when the pointer comes
+within 6 logical pixels of the fold column. The click target remains the column
+itself. `update_gutter_hover` reverses the animation when the pointer leaves.
+On redraw, `advance_fold_hover` samples the opacity and invalidates only the
+overlay cache. The canvas requests frames until the fade finishes. Collapsed
+headers keep their right-pointing chevrons in every mode except `Never`.
 
 ### Sticky Scroll
 

@@ -976,7 +976,7 @@ mod tests {
         assert!(marked(&editor).is_empty(), "hidden while not hovered");
         let _ = editor.update(&crate::Message::ToggleFold(3));
         assert_eq!(marked(&editor), vec![3], "a collapsed block stays marked");
-        editor.gutter_hovered.set(true);
+        editor.fold_opacity.set(1.0);
         assert_eq!(marked(&editor), vec![0, 3], "all shown on hover");
     }
 

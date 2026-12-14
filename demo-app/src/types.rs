@@ -216,6 +216,8 @@ pub enum EditorToggle {
     SearchReplace,
     /// Shows line numbers in the gutter.
     LineNumbers,
+    /// Shows the interactive code overview on the right.
+    Minimap,
     /// Renders spaces and tabs as visible glyphs.
     ShowWhitespace,
     /// Draws vertical guides at each indentation level.
@@ -240,13 +242,14 @@ pub enum EditorToggle {
 
 impl EditorToggle {
     /// Every toggle, in the order the options panel displays them.
-    pub const ALL: [EditorToggle; 16] = [
+    pub const ALL: [EditorToggle; 17] = [
         EditorToggle::Wrap,
         EditorToggle::Folding,
         EditorToggle::AutoIndent,
         EditorToggle::AutoCloseBrackets,
         EditorToggle::SearchReplace,
         EditorToggle::LineNumbers,
+        EditorToggle::Minimap,
         EditorToggle::ShowWhitespace,
         EditorToggle::IndentGuides,
         EditorToggle::ColorPreviews,
@@ -268,6 +271,7 @@ impl EditorToggle {
             EditorToggle::AutoCloseBrackets => "Auto-close brackets",
             EditorToggle::SearchReplace => "Allow search/replace",
             EditorToggle::LineNumbers => "Show line numbers",
+            EditorToggle::Minimap => "Show minimap",
             EditorToggle::ShowWhitespace => "Show whitespace",
             EditorToggle::IndentGuides => "Show indentation guides",
             EditorToggle::ColorPreviews => "Show color previews",
@@ -290,6 +294,7 @@ impl EditorToggle {
             EditorToggle::AutoCloseBrackets => editor.auto_close_brackets(),
             EditorToggle::SearchReplace => editor.search_replace_enabled(),
             EditorToggle::LineNumbers => editor.line_numbers_enabled(),
+            EditorToggle::Minimap => editor.minimap_enabled(),
             EditorToggle::ShowWhitespace => editor.show_whitespace(),
             EditorToggle::IndentGuides => editor.show_indent_guides(),
             EditorToggle::ColorPreviews => editor.show_color_previews(),
@@ -324,6 +329,7 @@ impl EditorToggle {
             EditorToggle::SearchReplace => {
                 editor.set_search_replace_enabled(enabled)
             }
+            EditorToggle::Minimap => editor.set_minimap_enabled(enabled),
             EditorToggle::LineNumbers => {
                 editor.set_line_numbers_enabled(enabled)
             }

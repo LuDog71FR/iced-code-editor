@@ -55,7 +55,7 @@ impl FoldRegion {
     }
 }
 
-/// When the gutter draws fold markers (the `▼`/`▶` chevrons).
+/// When the gutter draws fold markers.
 ///
 /// # Example
 ///
@@ -68,11 +68,11 @@ impl FoldRegion {
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FoldMarkers {
-    /// Always shown (the default).
-    #[default]
+    /// Always shown.
     Always,
-    /// Shown while the pointer is over the gutter, and always on collapsed
-    /// lines so hidden content stays discoverable.
+    /// Fade in near the fold margin (default). Collapsed blocks stay marked
+    /// so hidden content remains discoverable.
+    #[default]
     OnGutterHover,
     /// Never shown and taking no gutter space. Blocks can still be folded
     /// with the keyboard shortcuts and the API.
@@ -85,11 +85,11 @@ impl FoldMarkers {
     /// # Arguments
     ///
     /// * `folded` - Whether the header's block is collapsed
-    /// * `gutter_hovered` - Whether the pointer is over the gutter
-    pub(crate) fn is_visible(self, folded: bool, gutter_hovered: bool) -> bool {
+    /// * `hover_visible` - Whether the hover fade has nonzero opacity
+    pub(crate) fn is_visible(self, folded: bool, hover_visible: bool) -> bool {
         match self {
             Self::Always => true,
-            Self::OnGutterHover => folded || gutter_hovered,
+            Self::OnGutterHover => folded || hover_visible,
             Self::Never => false,
         }
     }
@@ -264,7 +264,7 @@ mod marker_tests {
 
     #[test]
     fn test_fold_marker_defaults_keep_the_existing_gutter() {
-        assert_eq!(FoldMarkers::default(), FoldMarkers::Always);
+        assert_eq!(FoldMarkers::default(), FoldMarkers::OnGutterHover);
         assert_eq!(
             FoldMarkerPosition::default(),
             FoldMarkerPosition::AfterLineNumbers

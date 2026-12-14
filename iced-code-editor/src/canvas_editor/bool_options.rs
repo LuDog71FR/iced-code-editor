@@ -182,6 +182,12 @@ bool_options! {
         "Returns whether visible whitespace rendering is enabled.",
         "`true` if whitespace characters are rendered, `false` otherwise",
         default: "Enabled by default.", "";
+    minimap_enabled, set_minimap_enabled, with_minimap_enabled,
+        "Returns whether the code minimap is visible.",
+        "`true` if the right-hand overview is enabled",
+        default: "Hidden by default.", "!"
+        builder: "Shows or hides the interactive code minimap.",
+        "Whether to reserve a column for the minimap";
     sticky_scroll_enabled, set_sticky_scroll_enabled, with_sticky_scroll_enabled,
         "Returns whether sticky scroll is enabled.",
         "`true` if enclosing block headers are pinned, `false` otherwise",
