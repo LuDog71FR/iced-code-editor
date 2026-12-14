@@ -10,6 +10,7 @@ pub(crate) mod context_menu;
 pub mod folding;
 pub(crate) mod goto_line;
 pub(crate) mod indent_guides;
+pub(crate) mod key_listener;
 pub(crate) mod search;
 pub(crate) mod sticky_scroll;
 pub(crate) mod vim;

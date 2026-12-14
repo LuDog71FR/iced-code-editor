@@ -7,11 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
+### ⚠️ Breaking changes
+
+- **`LspEvent::Completion::items` is now `Vec<LspCompletion>`**, not
+  `Vec<String>`. Each item has a `label`, an optional LSP `kind` and an
+  optional `detail`. To migrate, read `item.label` where a `String` was used,
+  or call the new `LspOverlayState::set_completion_items` with the items.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- **`LspOverlayMessage` has four new variants**: `HoverAction`, `HoverCopy`,
+  `HoverCopyExpired` and `HoverMenuHovered`. An exhaustive `match` on
+  `LspOverlayMessage` no longer compiles. To migrate, handle the new variants
+  or forward them to the overlay state (`hover_action`, `copy_hover`,
+  `finish_hover_copy`, `set_hover_menu_hovered`).
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- **The default `FoldMarkers` is now `OnGutterHover`**, not `Always`. Fold
+  chevrons show only when the pointer is near the fold margin; collapsed blocks
+  stay marked. This change compiles without error but changes what users see.
+  To keep the old behavior, call `set_fold_markers(FoldMarkers::Always)`.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+
+### Added
+
+- feat: an optional interactive minimap on the right side of the editor, with
+  `CodeEditor::set_minimap_enabled` / `with_minimap_enabled` /
+  `minimap_enabled` (disabled by default).
+  Click to jump, drag the viewport or scroll with the mouse wheel. The minimap
+  follows folding and line wrapping, and the editor keeps its focus and cursor
+  during minimap navigation.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- feat(lsp): completion items show their kind icon, kind and details from the
+  language server. New `LspCompletion` type, exported by the crate. ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- feat(lsp): the read-only hover text can be selected and copied with
+  Cmd/Ctrl+C, the context menu or a copy button. The button shows a checkmark
+  for two seconds. New `LspOverlayMessage::HoverAction`, `HoverCopy`,
+  `HoverCopyExpired` and `HoverMenuHovered`.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- feat(gutter): the line number of the active line is highlighted.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- feat(demo): a minimap toggle in the Options panel.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+
+### Changed
+
+- feat(lsp): hover tooltips are more compact, with subtle borders and syntax
+  highlighting. The completion list has new styling and selection highlight.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- feat(gutter): fold markers are thin chevrons instead of solid triangles, and
+  fade in and out as the pointer approaches or leaves the fold margin.
+  ([#56](https://github.com/LuDog71FR/iced-code-editor/pull/56))
+- The default fold-marker visibility is `OnGutterHover`. See
+  "Breaking changes" above.
+- refactor: duplicated logic in the editor moved into shared helpers. The LSP
+  hover, completion, definition and formatting requests go through one
+  `send_request` path with one `utf16_position` conversion. The search, command
+  palette and go-to-line dialogs share one `key_listener` layer. Input handling
+  gains `execute_at_cursor`, `begin_deletion`, `begin_selecting_click` and
+  `apply_history_step`, and rendering gains `CodeEditor::render_context`. Vim
+  motions reuse `word::class`. No behavior or public API change; the new
+  helpers have unit tests.
+- refactor(demo): `DemoApp::update` is shorter. The LSP overlay, tab, mouse and
+  window handlers moved to named methods (`handle_lsp_overlay`,
+  `handle_new_tab`, `handle_close_tab`, `handle_lsp_window_event`). Duplicated
+  logic now goes through shared helpers: `EditorTab::new`, `EditorTab::label`,
+  `find_tab`, `tab_id_for_path`, `dismiss_completions`, `accept_completion`,
+  `schedule_hover_hide`, `report_error` and `jump_in_open_tab`. The UI gains
+  `tab_bar_rail`, `settings_row` and `view_lsp_status`. The empty
+  `view_lsp_panel` placeholder is removed. No behavior change; the new helpers
+  have unit tests.
+- build(release): `publish_release.sh` is split into `prepare` and `publish`,
+  because the `main` ruleset requires a pull request and passing checks.
+  `prepare` runs the checks, commits on `release/vX.Y.Z` and opens the pull
+  request. `publish` tags the merge commit, does a crates.io dry run, publishes
+  the crate and creates the GitHub release.
+
+### Fixed
+
+- fix(ime): the preedit text of an active IME composition now takes inline
+  space. It pushes the rest of the line to the right and wraps with the
+  surrounding text, instead of being drawn over it.
+  ([#51](https://github.com/LuDog71FR/iced-code-editor/pull/51))
+- fix: clicks, caret placement and drag selections hit the right wrapped row
+  after a resize. When the document fits in the viewport, iced sends no scroll
+  event on resize, so hit testing used the old wrap width. Drawing and hit
+  testing now share the current canvas width.
+  ([#53](https://github.com/LuDog71FR/iced-code-editor/pull/53))
+- fix: the viewport dimensions and scroll offsets are synced during layout. The
+  available space is measured before wrapping and sizing the canvas, and the
+  scroll offsets are clamped and the render window refreshed even without a
+  scroll event. ([#53](https://github.com/LuDog71FR/iced-code-editor/pull/53))
+
+### Documentation
+
+- docs: `docs/DEV.md` documents the minimap, the LSP hover copy, the inline
+  layout of IME composition and the two-step release workflow. The minimap is
+  removed from `TODO.md`.
+- docs: the features in the README list link to their sections.
+
 ### Security
 
 - chore: `.cargo/audit.toml` drops the ignores for the two `quick-xml`
   advisories (RUSTSEC-2026-0194, RUSTSEC-2026-0195), which no longer match any
   crate in `Cargo.lock`. ([#50](https://github.com/LuDog71FR/iced-code-editor/pull/50))
+- fix(deps): `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and `url` 2.5.9 (RUSTSEC-2026-0592) in `Cargo.lock`. The
+  yanked `pin-project-lite` 0.2.17 and `serde` 1.0.229 are replaced.
+  ([#52](https://github.com/LuDog71FR/iced-code-editor/pull/52))
+- fix(deps): the yanked `owned_ttf_parser` 0.25.1 is replaced by 0.25.3, with
+  `ab_glyph` 0.2.33. ([#54](https://github.com/LuDog71FR/iced-code-editor/pull/54))
 
 ## [0.7.1] - 2026-11-18
 

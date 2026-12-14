@@ -94,8 +94,8 @@ impl CodeEditor {
     ///
     /// * `frame` - The canvas frame to draw on
     /// * `ctx` - Rendering context containing visual lines and metrics
-    /// * `first_visible_line` - First visible visual line index
-    /// * `last_visible_line` - Last visible visual line index
+    /// * `start_visual_idx` - First visible visual line index
+    /// * `end_visual_idx` - Visual line index just past the last visible one
     pub(super) fn draw_search_highlights(
         &self,
         frame: &mut canvas::Frame,

@@ -458,6 +458,54 @@ impl LspProcessClient {
         }
     }
 
+    /// Sends a JSON-RPC request and registers it as pending.
+    ///
+    /// A fresh id is allocated and recorded with `kind` and `uri` (after
+    /// evicting expired entries), so the reader thread can route the reply
+    /// back to the document it concerns.
+    fn send_request(
+        &self,
+        kind: LspRequestKind,
+        uri: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) {
+        let id = self.next_id();
+        {
+            let mut pending =
+                self.pending_requests.lock().unwrap_or_else(|e| e.into_inner());
+            evict_expired_requests(&mut pending);
+            pending.insert(
+                id,
+                PendingRequest {
+                    kind,
+                    uri: uri.to_string(),
+                    requested_at: Instant::now(),
+                },
+            );
+        }
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }));
+    }
+
+    /// Converts `position` to the UTF-16 position the server expects.
+    ///
+    /// Returns `None` when the document was never opened with this client,
+    /// since there is no mirror to translate against.
+    fn utf16_position(
+        &self,
+        document: &LspDocument,
+        position: LspPosition,
+    ) -> Option<LspPosition> {
+        let docs = self.documents.lock().unwrap_or_else(|e| e.into_inner());
+        docs.get(&document.uri)
+            .map(|state| state.text.to_utf16_position(position))
+    }
+
     /// Applies text changes to a document and converts them to JSON format.
     ///
     /// Also converts positions to UTF-16 as required by LSP.
@@ -604,35 +652,18 @@ impl LspClient for LspProcessClient {
     }
 
     fn request_hover(&mut self, document: &LspDocument, position: LspPosition) {
-        let docs = self.documents.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(state) = docs.get(&document.uri) else { return };
-        let pos = state.text.to_utf16_position(position);
-
-        let id = self.next_id();
-        {
-            let mut pending =
-                self.pending_requests.lock().unwrap_or_else(|e| e.into_inner());
-            evict_expired_requests(&mut pending);
-            pending.insert(
-                id,
-                PendingRequest {
-                    kind: LspRequestKind::Hover,
-                    uri: document.uri.clone(),
-                    requested_at: Instant::now(),
-                },
-            );
-        }
-
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "textDocument/hover",
-            "params": {
+        let Some(pos) = self.utf16_position(document, position) else {
+            return;
+        };
+        self.send_request(
+            LspRequestKind::Hover,
+            &document.uri,
+            "textDocument/hover",
+            &json!({
                 "textDocument": { "uri": document.uri },
                 "position": { "line": pos.line, "character": pos.character }
-            }
-        });
-        self.send_message(&msg);
+            }),
+        );
     }
 
     fn request_completion(
@@ -640,36 +671,19 @@ impl LspClient for LspProcessClient {
         document: &LspDocument,
         position: LspPosition,
     ) {
-        let docs = self.documents.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(state) = docs.get(&document.uri) else { return };
-        let pos = state.text.to_utf16_position(position);
-
-        let id = self.next_id();
-        {
-            let mut pending =
-                self.pending_requests.lock().unwrap_or_else(|e| e.into_inner());
-            evict_expired_requests(&mut pending);
-            pending.insert(
-                id,
-                PendingRequest {
-                    kind: LspRequestKind::Completion,
-                    uri: document.uri.clone(),
-                    requested_at: Instant::now(),
-                },
-            );
-        }
-
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "textDocument/completion",
-            "params": {
+        let Some(pos) = self.utf16_position(document, position) else {
+            return;
+        };
+        self.send_request(
+            LspRequestKind::Completion,
+            &document.uri,
+            "textDocument/completion",
+            &json!({
                 "textDocument": { "uri": document.uri },
                 "position": { "line": pos.line, "character": pos.character },
                 "context": { "triggerKind": 1 }
-            }
-        });
-        self.send_message(&msg);
+            }),
+        );
     }
 
     fn request_definition(
@@ -677,35 +691,18 @@ impl LspClient for LspProcessClient {
         document: &LspDocument,
         position: LspPosition,
     ) {
-        let docs = self.documents.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(state) = docs.get(&document.uri) else { return };
-        let pos = state.text.to_utf16_position(position);
-
-        let id = self.next_id();
-        {
-            let mut pending =
-                self.pending_requests.lock().unwrap_or_else(|e| e.into_inner());
-            evict_expired_requests(&mut pending);
-            pending.insert(
-                id,
-                PendingRequest {
-                    kind: LspRequestKind::Definition,
-                    uri: document.uri.clone(),
-                    requested_at: Instant::now(),
-                },
-            );
-        }
-
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "textDocument/definition",
-            "params": {
+        let Some(pos) = self.utf16_position(document, position) else {
+            return;
+        };
+        self.send_request(
+            LspRequestKind::Definition,
+            &document.uri,
+            "textDocument/definition",
+            &json!({
                 "textDocument": { "uri": document.uri },
                 "position": { "line": pos.line, "character": pos.character }
-            }
-        });
-        self.send_message(&msg);
+            }),
+        );
     }
 
     fn request_formatting(
@@ -717,41 +714,26 @@ impl LspClient for LspProcessClient {
         // mirror to be *sent* — but the reply's edits can only be placed
         // against it, so a document the client never opened is not worth
         // asking about.
+        if !self
+            .documents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&document.uri)
         {
-            let docs = self.documents.lock().unwrap_or_else(|e| e.into_inner());
-            if !docs.contains_key(&document.uri) {
-                return;
-            }
+            return;
         }
-
-        let id = self.next_id();
-        {
-            let mut pending =
-                self.pending_requests.lock().unwrap_or_else(|e| e.into_inner());
-            evict_expired_requests(&mut pending);
-            pending.insert(
-                id,
-                PendingRequest {
-                    kind: LspRequestKind::Formatting,
-                    uri: document.uri.clone(),
-                    requested_at: Instant::now(),
-                },
-            );
-        }
-
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "textDocument/formatting",
-            "params": {
+        self.send_request(
+            LspRequestKind::Formatting,
+            &document.uri,
+            "textDocument/formatting",
+            &json!({
                 "textDocument": { "uri": document.uri },
                 "options": {
                     "tabSize": options.tab_size,
                     "insertSpaces": options.insert_spaces
                 }
-            }
-        });
-        self.send_message(&msg);
+            }),
+        );
     }
 }
 
@@ -1129,6 +1111,44 @@ mod tests {
 
         assert!(writer_rx.try_recv().is_err(), "nothing should be sent");
         assert!(client.pending_requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    fn test_send_request_registers_pending_and_frames_params() {
+        let (client, writer_rx, _events_rx) = test_client();
+
+        client.send_request(
+            LspRequestKind::Hover,
+            "file:///a.rs",
+            "textDocument/hover",
+            &json!({ "key": "value" }),
+        );
+
+        let value = decode_sent(&writer_rx.try_recv().expect("request sent"));
+        assert_eq!(value["jsonrpc"], "2.0");
+        assert_eq!(value["method"], "textDocument/hover");
+        assert_eq!(value["params"]["key"], "value");
+        let id = value["id"].as_u64().expect("id present");
+        let pending = client.pending_requests.lock().unwrap();
+        let entry = pending.get(&id).expect("a pending request");
+        assert!(matches!(entry.kind, LspRequestKind::Hover));
+        assert_eq!(entry.uri, "file:///a.rs");
+    }
+
+    #[test]
+    fn test_utf16_position_needs_an_open_document() {
+        let (mut client, _writer_rx, _events_rx) = test_client();
+        let doc = document("file:///a.rs");
+        let position = LspPosition { line: 0, character: 2 };
+        assert!(client.utf16_position(&doc, position).is_none());
+
+        client.did_open(&doc, "😀x");
+        // "😀" takes two UTF-16 code units.
+        assert_eq!(
+            client.utf16_position(&doc, position),
+            Some(LspPosition { line: 0, character: 3 })
+        );
     }
 
     // -------------------------------------------------------------------------

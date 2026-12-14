@@ -76,38 +76,8 @@ pub fn view(app: &DemoApp) -> Element<'_, Message> {
                     background: Some(palette.background.weak.color.into()),
                     ..Default::default()
                 },
-                vertical_rail: scrollable::Rail {
-                    background: Some(palette.background.weak.color.into()),
-                    border: iced::Border {
-                        radius: 4.0.into(),
-                        width: 0.0,
-                        color: Color::TRANSPARENT,
-                    },
-                    scroller: scrollable::Scroller {
-                        background: palette.primary.weak.color.into(),
-                        border: iced::Border {
-                            radius: 4.0.into(),
-                            width: 0.0,
-                            color: Color::TRANSPARENT,
-                        },
-                    },
-                },
-                horizontal_rail: scrollable::Rail {
-                    background: Some(palette.background.weak.color.into()),
-                    border: iced::Border {
-                        radius: 4.0.into(),
-                        width: 0.0,
-                        color: Color::TRANSPARENT,
-                    },
-                    scroller: scrollable::Scroller {
-                        background: palette.primary.weak.color.into(),
-                        border: iced::Border {
-                            radius: 4.0.into(),
-                            width: 0.0,
-                            color: Color::TRANSPARENT,
-                        },
-                    },
-                },
+                vertical_rail: tab_bar_rail(theme),
+                horizontal_rail: tab_bar_rail(theme),
                 gap: None,
                 auto_scroll: scrollable::AutoScroll {
                     background: Color::TRANSPARENT.into(),
@@ -119,8 +89,8 @@ pub fn view(app: &DemoApp) -> Element<'_, Message> {
         });
 
     // File path display below tabs
-    let file_path_display: Element<'_, Message> = if let Some(tab) =
-        app.tabs.iter().find(|t| t.id == app.active_tab_id)
+    let active_tab = app.find_tab(app.active_tab_id);
+    let file_path_display: Element<'_, Message> = if let Some(tab) = active_tab
     {
         let path_text = tab
             .file_path
@@ -151,10 +121,8 @@ pub fn view(app: &DemoApp) -> Element<'_, Message> {
     };
 
     // Editor Pane
-    let editor_pane = if let Some(tab) =
-        app.tabs.iter().find(|t| t.id == app.active_tab_id)
-    {
-        view_editor_pane(app, tab, text_color)
+    let editor_pane = if let Some(tab) = active_tab {
+        view_editor_pane(app, tab)
     } else {
         container(text("No open tabs").size(20))
             .width(Length::Fill)
@@ -219,63 +187,51 @@ pub fn view(app: &DemoApp) -> Element<'_, Message> {
             container(
                 column![
                     text("Settings").size(24),
-                    row![
-                        text("Font:").width(80),
+                    settings_row(
+                        "Font:",
                         pick_list(
                             FontOption::ALL,
                             Some(app.current_font),
                             Message::FontChanged
                         )
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center),
-                    row![
-                        text(format!("Size: {:.0}", app.current_font_size))
-                            .width(80),
+                    ),
+                    settings_row(
+                        format!("Size: {:.0}", app.current_font_size),
                         slider(
                             10.0..=30.0,
                             app.current_font_size,
                             Message::FontSizeChanged
                         )
                         .width(150)
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center),
+                    ),
                     checkbox(app.auto_adjust_line_height)
                         .label("Auto-adjust Line Height")
                         .on_toggle(Message::ToggleAutoLineHeight),
-                    row![
-                        text(format!("Height: {:.1}", app.current_line_height))
-                            .width(80),
+                    settings_row(
+                        format!("Height: {:.1}", app.current_line_height),
                         slider(
                             10.0..=50.0,
                             app.current_line_height,
                             Message::LineHeightChanged
                         )
                         .width(150)
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center),
-                    row![
-                        text("Language:").width(80),
+                    ),
+                    settings_row(
+                        "Language:",
                         pick_list(
                             LanguageOption::ALL,
                             Some(LanguageOption::from(app.current_language)),
                             Message::LanguageChanged
                         )
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center),
-                    row![
-                        text("Theme:").width(80),
+                    ),
+                    settings_row(
+                        "Theme:",
                         pick_list(
                             Theme::ALL,
                             Some(app.current_theme.clone()),
                             Message::ThemeChanged
                         )
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Center),
+                    ),
                     button("Close").on_press(Message::ToggleSettings)
                 ]
                 .spacing(20)
@@ -316,17 +272,38 @@ pub fn view(app: &DemoApp) -> Element<'_, Message> {
     }
 }
 
-fn view_tab_header(tab: &EditorTab, is_active: bool) -> Element<'_, Message> {
-    let name = tab
-        .file_path
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("Untitled");
-    let modified = if tab.is_dirty { "*" } else { "" };
-    let label = format!("{}{}", name, modified);
+/// Style of the tab bar's scrollbar rails, shared by both directions.
+fn tab_bar_rail(theme: &Theme) -> scrollable::Rail {
+    let palette = theme.extended_palette();
+    let border = iced::Border {
+        radius: 4.0.into(),
+        width: 0.0,
+        color: Color::TRANSPARENT,
+    };
+    scrollable::Rail {
+        background: Some(palette.background.weak.color.into()),
+        border,
+        scroller: scrollable::Scroller {
+            background: palette.primary.weak.color.into(),
+            border,
+        },
+    }
+}
 
-    let label_text = text(label).size(14).style(move |theme: &Theme| {
+/// Renders one row of the settings modal: a fixed-width label, then its
+/// control.
+fn settings_row<'a>(
+    label: impl text::IntoFragment<'a>,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    row![text(label).width(80), control.into()]
+        .spacing(10)
+        .align_y(iced::Center)
+        .into()
+}
+
+fn view_tab_header(tab: &EditorTab, is_active: bool) -> Element<'_, Message> {
+    let label_text = text(tab.label()).size(14).style(move |theme: &Theme| {
         let palette = theme.extended_palette();
         text::Style {
             color: Some(if is_active {
@@ -407,14 +384,12 @@ fn view_tab_header(tab: &EditorTab, is_active: bool) -> Element<'_, Message> {
 pub fn view_editor_pane<'a>(
     app: &'a DemoApp,
     tab: &'a EditorTab,
-    _text_color: Color,
 ) -> Element<'a, Message> {
     let editor_id = tab.id;
     let editor = &tab.editor;
 
     // We assume these settings are global for now, but could be per-tab
     let current_indent_style = editor.indent_style();
-    let lsp_enabled = editor.lsp_enabled();
 
     // Template picker using pick_list
     let template_picker =
@@ -454,92 +429,7 @@ pub fn view_editor_pane<'a>(
             text::Style { color: Some(palette.background.strong.color) }
         });
 
-    // LSP Status
-    #[cfg(not(target_arch = "wasm32"))]
-    let lsp_status: Element<'_, Message> = if !lsp_enabled {
-        Space::new().into()
-    } else if let Some(key) = tab.lsp_server_key {
-        let (status_text, is_working, is_finishing) =
-            if let Some(progress_map) = app.lsp_progress.get(key) {
-                if let Some(progress) = progress_map.values().next() {
-                    let percent_val = progress.percentage.unwrap_or(0);
-                    if percent_val >= 100 {
-                        (format!("LSP: {} (Finishing...)", key), true, true)
-                    } else {
-                        let percent = progress
-                            .percentage
-                            .map(|p| format!(" {}%", p))
-                            .unwrap_or_default();
-                        let msg = progress
-                            .message
-                            .as_ref()
-                            .map(|m| format!(": {}", m))
-                            .unwrap_or_default();
-                        (
-                            format!(
-                                "LSP: {} ({}{}{})",
-                                key, progress.title, msg, percent
-                            ),
-                            true,
-                            false,
-                        )
-                    }
-                } else {
-                    (format!("LSP: {}", key), false, false)
-                }
-            } else {
-                (format!("LSP: {}", key), false, false)
-            };
-
-        let spinner = if is_working {
-            if is_finishing {
-                text("✓").size(14).style(move |theme: &Theme| {
-                    let palette = theme.extended_palette();
-                    text::Style { color: Some(palette.success.base.color) }
-                })
-            } else {
-                let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let frame = frames[app.spinner_frame % frames.len()];
-                text(frame).size(14).font(iced::font::Font::MONOSPACE).style(
-                    move |theme: &Theme| {
-                        let palette = theme.extended_palette();
-                        text::Style { color: Some(palette.primary.base.color) }
-                    },
-                )
-            }
-        } else {
-            text("●").size(14).style(move |theme: &Theme| {
-                let palette = theme.extended_palette();
-                text::Style { color: Some(palette.success.base.color) }
-            })
-        };
-
-        row![
-            spinner,
-            text(status_text).size(14).style(move |theme: &Theme| {
-                let palette = theme.extended_palette();
-                text::Style { color: Some(palette.success.base.color) }
-            })
-        ]
-        .spacing(5)
-        .align_y(iced::Center)
-        .into()
-    } else {
-        text("LSP: Inactive")
-            .size(14)
-            .style(move |theme: &Theme| {
-                let palette = theme.extended_palette();
-                text::Style { color: Some(palette.danger.base.color) }
-            })
-            .into()
-    };
-
-    #[cfg(target_arch = "wasm32")]
-    let lsp_status: Element<'_, Message> = if lsp_enabled {
-        text("LSP: N/A").size(14).into()
-    } else {
-        Space::new().into()
-    };
+    let lsp_status = view_lsp_status(app, tab);
 
     // Editor in a constrained container
     let editor_view = container(
@@ -629,6 +519,106 @@ pub fn view_editor_pane<'a>(
     .into()
 }
 
+/// Renders the LSP status shown in the editor pane's toolbar: the attached
+/// server and its progress, or why there is none.
+#[cfg(not(target_arch = "wasm32"))]
+fn view_lsp_status<'a>(
+    app: &'a DemoApp,
+    tab: &'a EditorTab,
+) -> Element<'a, Message> {
+    if !tab.editor.lsp_enabled() {
+        Space::new().into()
+    } else if let Some(key) = tab.lsp_server_key {
+        let (status_text, is_working, is_finishing) =
+            if let Some(progress_map) = app.lsp_progress.get(key) {
+                if let Some(progress) = progress_map.values().next() {
+                    let percent_val = progress.percentage.unwrap_or(0);
+                    if percent_val >= 100 {
+                        (format!("LSP: {} (Finishing...)", key), true, true)
+                    } else {
+                        let percent = progress
+                            .percentage
+                            .map(|p| format!(" {}%", p))
+                            .unwrap_or_default();
+                        let msg = progress
+                            .message
+                            .as_ref()
+                            .map(|m| format!(": {}", m))
+                            .unwrap_or_default();
+                        (
+                            format!(
+                                "LSP: {} ({}{}{})",
+                                key, progress.title, msg, percent
+                            ),
+                            true,
+                            false,
+                        )
+                    }
+                } else {
+                    (format!("LSP: {}", key), false, false)
+                }
+            } else {
+                (format!("LSP: {}", key), false, false)
+            };
+
+        let spinner = if is_working {
+            if is_finishing {
+                text("✓").size(14).style(move |theme: &Theme| {
+                    let palette = theme.extended_palette();
+                    text::Style { color: Some(palette.success.base.color) }
+                })
+            } else {
+                let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+                let frame = frames[app.spinner_frame % frames.len()];
+                text(frame).size(14).font(iced::font::Font::MONOSPACE).style(
+                    move |theme: &Theme| {
+                        let palette = theme.extended_palette();
+                        text::Style { color: Some(palette.primary.base.color) }
+                    },
+                )
+            }
+        } else {
+            text("●").size(14).style(move |theme: &Theme| {
+                let palette = theme.extended_palette();
+                text::Style { color: Some(palette.success.base.color) }
+            })
+        };
+
+        row![
+            spinner,
+            text(status_text).size(14).style(move |theme: &Theme| {
+                let palette = theme.extended_palette();
+                text::Style { color: Some(palette.success.base.color) }
+            })
+        ]
+        .spacing(5)
+        .align_y(iced::Center)
+        .into()
+    } else {
+        text("LSP: Inactive")
+            .size(14)
+            .style(move |theme: &Theme| {
+                let palette = theme.extended_palette();
+                text::Style { color: Some(palette.danger.base.color) }
+            })
+            .into()
+    }
+}
+
+/// Renders the LSP status shown in the editor pane's toolbar; no language
+/// server can run on WebAssembly.
+#[cfg(target_arch = "wasm32")]
+fn view_lsp_status<'a>(
+    _app: &'a DemoApp,
+    tab: &'a EditorTab,
+) -> Element<'a, Message> {
+    if tab.editor.lsp_enabled() {
+        text("LSP: N/A").size(14).into()
+    } else {
+        Space::new().into()
+    }
+}
+
 /// Renders a small toolbar button for the output pane.
 fn output_toolbar_button(
     label: &str,
@@ -677,8 +667,6 @@ pub fn view_output_pane(
     .padding(5)
     .align_y(iced::Center);
 
-    let lsp_panel = lsp::view_lsp_panel();
-
     // `LogPalette` doubles as the highlighter's settings, so deriving it from
     // the theme is also what makes switching the theme recolor the log.
     let palette = LogPalette::for_theme(&app.current_theme);
@@ -703,8 +691,5 @@ pub fn view_output_pane(
             }
         });
 
-    column![toolbar, lsp_panel, log_view]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    column![toolbar, log_view].width(Length::Fill).height(Length::Fill).into()
 }

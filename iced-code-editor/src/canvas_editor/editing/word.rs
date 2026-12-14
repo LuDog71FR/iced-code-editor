@@ -8,14 +8,19 @@
 
 use crate::buffer::TextBuffer;
 
+/// Character class used to find word boundaries.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
+    /// Whitespace, skipped between words.
     Space,
+    /// Identifier characters: alphanumerics and `_`.
     Word,
+    /// Every other character.
     Punctuation,
 }
 
-fn class(ch: char) -> Class {
+/// Returns the word-boundary class of `ch`.
+pub(crate) fn class(ch: char) -> Class {
     if ch.is_whitespace() {
         Class::Space
     } else if ch.is_alphanumeric() || ch == '_' {
@@ -103,6 +108,17 @@ pub(crate) fn first_non_blank(line: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_class_groups_identifiers_punctuation_and_spaces() {
+        assert!(class('a') == Class::Word);
+        assert!(class('9') == Class::Word);
+        assert!(class('_') == Class::Word);
+        assert!(class('é') == Class::Word);
+        assert!(class('.') == Class::Punctuation);
+        assert!(class(' ') == Class::Space);
+        assert!(class('\t') == Class::Space);
+    }
 
     #[test]
     fn left_skips_spaces_then_one_run() {

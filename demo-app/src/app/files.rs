@@ -15,20 +15,28 @@ use std::path::Path;
 use std::path::PathBuf;
 
 impl DemoApp {
+    /// Logs `error` and shows it in the error bar.
+    pub(super) fn report_error(&mut self, error: String) {
+        self.log("ERROR", &error);
+        self.error_message = Some(error);
+    }
+
+    /// Returns the file behind `editor_id`, for "Reveal in file manager".
     #[cfg(not(target_arch = "wasm32"))]
     fn reveal_path_for_editor(
         &self,
         editor_id: EditorId,
     ) -> Result<PathBuf, String> {
-        let tab = self.tabs.iter().find(|tab| tab.id == editor_id).ok_or_else(
-            || "Editor tab not found for reveal request".to_string(),
-        )?;
+        let tab = self.find_tab(editor_id).ok_or_else(|| {
+            "Editor tab not found for reveal request".to_string()
+        })?;
 
         tab.file_path.clone().ok_or_else(|| {
             "This tab does not have a file path to reveal".to_string()
         })
     }
 
+    /// Reveals the file behind `editor_id` in the system file manager.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_reveal_in_file_manager(
         &mut self,
@@ -49,6 +57,7 @@ impl DemoApp {
         }
     }
 
+    /// Reports the outcome of a "Reveal in file manager" request.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_file_revealed(
         &mut self,
@@ -62,10 +71,7 @@ impl DemoApp {
                 );
                 self.error_message = None;
             }
-            Err(error) => {
-                self.log("ERROR", &error);
-                self.error_message = Some(error);
-            }
+            Err(error) => self.report_error(error),
         }
         Task::none()
     }
@@ -86,13 +92,8 @@ impl DemoApp {
     ) -> Task<Message> {
         match result {
             Ok((path, content)) => {
-                // Check if file is already open
-                if let Some(tab) = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.file_path.as_ref() == Some(&path))
-                {
-                    self.active_tab_id = tab.id;
+                if let Some(editor_id) = self.tab_id_for_path(&path) {
+                    self.active_tab_id = editor_id;
                     self.log(
                         "INFO",
                         &format!(
@@ -121,8 +122,7 @@ impl DemoApp {
                 let Some((editor, current_file)) =
                     self.get_editor_and_file(target_tab_id)
                 else {
-                    self.log("ERROR", "Target tab not found for opened file");
-                    self.error_message = Some(
+                    self.report_error(
                         "Target tab not found for opened file".to_string(),
                     );
                     return Task::none();
@@ -150,8 +150,7 @@ impl DemoApp {
                 task.map(move |e| Message::EditorEvent(target_tab_id, e))
             }
             Err(err) => {
-                self.log("ERROR", &err);
-                self.error_message = Some(err);
+                self.report_error(err);
                 Task::none()
             }
         }
@@ -185,9 +184,7 @@ impl DemoApp {
     /// An editor with no file of its own falls back to "Save As".
     pub(super) fn write_file(&mut self, editor_id: EditorId) -> Task<Message> {
         let tab_snapshot = self
-            .tabs
-            .iter()
-            .find(|t| t.id == editor_id)
+            .find_tab(editor_id)
             .map(|tab| (tab.file_path.clone(), tab.editor.content()));
         let Some((file_path, content)) = tab_snapshot else {
             self.log("ERROR", "Editor tab not found for save");
@@ -210,7 +207,7 @@ impl DemoApp {
         editor_id: EditorId,
     ) -> Task<Message> {
         self.log("INFO", "Opening save dialog...");
-        let Some(tab) = self.tabs.iter().find(|tab| tab.id == editor_id) else {
+        let Some(tab) = self.find_tab(editor_id) else {
             self.log("ERROR", "Editor tab not found for save as");
             return Task::none();
         };
@@ -232,9 +229,7 @@ impl DemoApp {
                 let Some((editor, current_file)) =
                     self.get_editor_and_file(editor_id)
                 else {
-                    self.log("ERROR", "Editor tab missing on save");
-                    self.error_message =
-                        Some("Editor tab missing on save".to_string());
+                    self.report_error("Editor tab missing on save".to_string());
                     return Task::none();
                 };
                 // A "Save As" can change the extension, so the highlighting
@@ -256,10 +251,7 @@ impl DemoApp {
                 self.error_message = None;
                 self.check_tabs_overflow();
             }
-            Err(err) => {
-                self.log("ERROR", &err);
-                self.error_message = Some(err);
-            }
+            Err(err) => self.report_error(err),
         }
         Task::none()
     }
@@ -296,6 +288,32 @@ impl DemoApp {
         candidate.starts_with(&root)
     }
 
+    /// Activates the tab already showing `path` and moves its cursor to
+    /// `line`, `col`.
+    ///
+    /// # Returns
+    ///
+    /// The cursor task, or `None` when no tab shows `path` and the file has
+    /// to be opened first
+    #[cfg(not(target_arch = "wasm32"))]
+    fn jump_in_open_tab(
+        &mut self,
+        path: &Path,
+        line: usize,
+        col: usize,
+    ) -> Option<Task<Message>> {
+        let editor_id = self.tab_id_for_path(path)?;
+        self.active_tab_id = editor_id;
+        let tab = self.get_tab(editor_id)?;
+        Some(
+            tab.editor
+                .set_cursor(line, col)
+                .map(move |e| Message::EditorEvent(editor_id, e)),
+        )
+    }
+
+    /// Opens the target of a jump-to-definition at `line`, `col`, reusing
+    /// the tab that already shows it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_jump_to_file(
         &mut self,
@@ -314,20 +332,8 @@ impl DemoApp {
             return Task::none();
         }
 
-        // Check if file is already open
-        if let Some(tab) =
-            self.tabs.iter().find(|t| t.file_path.as_ref() == Some(&path))
-        {
-            let editor_id = tab.id;
-            self.active_tab_id = editor_id;
-            if let Some(tab) = self.get_tab(editor_id) {
-                return tab
-                    .editor
-                    .set_cursor(line, col)
-                    .map(move |e| Message::EditorEvent(editor_id, e));
-            }
-            self.log("ERROR", "Editor tab not found for jump");
-            return Task::none();
+        if let Some(task) = self.jump_in_open_tab(&path, line, col) {
+            return task;
         }
 
         // Open file in new tab (or reuse empty one)
@@ -336,6 +342,8 @@ impl DemoApp {
         })
     }
 
+    /// Shows a file read for a jump-to-definition and moves the cursor to
+    /// the target.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_file_opened_and_jump(
         &mut self,
@@ -343,33 +351,18 @@ impl DemoApp {
     ) -> Task<Message> {
         match result {
             Ok((path, content, line, col)) => {
-                // Check if file is already open (double check)
-                if let Some(tab) = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.file_path.as_ref() == Some(&path))
-                {
-                    let editor_id = tab.id;
-                    self.active_tab_id = editor_id;
-                    if let Some(tab) = self.get_tab(editor_id) {
-                        return tab
-                            .editor
-                            .set_cursor(line, col)
-                            .map(move |e| Message::EditorEvent(editor_id, e));
-                    }
-                    self.log("ERROR", "Editor tab not found for jump");
-                    return Task::none();
+                // The file may have been opened while it was being read.
+                if let Some(task) = self.jump_in_open_tab(&path, line, col) {
+                    return task;
                 }
 
-                // New tab logic similar to handle_file_opened
                 let target_tab_id =
                     self.open_content_in_tab(Some(&path), &content);
 
                 let Some((editor, current_file)) =
                     self.get_editor_and_file(target_tab_id)
                 else {
-                    self.log("ERROR", "Target tab not found for opened file");
-                    self.error_message = Some(
+                    self.report_error(
                         "Target tab not found for opened file".to_string(),
                     );
                     return Task::none();
@@ -383,17 +376,12 @@ impl DemoApp {
                     .map(move |e| Message::EditorEvent(target_tab_id, e));
                 editor.mark_saved();
                 self.error_message = None;
-
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.sync_lsp_for_path(target_tab_id, &path);
-                }
+                self.sync_lsp_for_path(target_tab_id, &path);
                 self.check_tabs_overflow();
                 Task::batch([t1, t2])
             }
             Err(err) => {
-                self.log("ERROR", &err);
-                self.error_message = Some(err);
+                self.report_error(err);
                 Task::none()
             }
         }
@@ -473,6 +461,43 @@ mod tests {
             app.log_messages.last().map(String::as_str),
             Some(expected_log.as_str())
         );
+    }
+
+    #[test]
+    fn test_report_error_logs_and_shows_the_error() {
+        let (mut app, _) = DemoApp::new();
+
+        app.report_error("disk full".to_string());
+
+        assert_eq!(app.error_message.as_deref(), Some("disk full"));
+        assert_eq!(
+            app.log_messages.last().map(String::as_str),
+            Some("[ERROR] disk full")
+        );
+    }
+
+    #[test]
+    fn test_jump_in_open_tab_activates_the_tab_showing_the_file() {
+        let (mut app, _) = DemoApp::new();
+        let path = PathBuf::from("/tmp/iced-code-editor/jump.lua");
+        let _ = app.handle_file_opened(Ok((path.clone(), "a\nb".to_string())));
+        let target = app.active_tab_id;
+        let _ = app.update(Message::NewTab);
+
+        assert!(app.jump_in_open_tab(&path, 1, 0).is_some());
+        assert_eq!(app.active_tab_id, target);
+    }
+
+    #[test]
+    fn test_jump_in_open_tab_declines_a_file_no_tab_shows() {
+        let (mut app, _) = DemoApp::new();
+        let active = app.active_tab_id;
+
+        assert!(
+            app.jump_in_open_tab(Path::new("/tmp/not-open.lua"), 0, 0)
+                .is_none()
+        );
+        assert_eq!(app.active_tab_id, active);
     }
 
     #[test]

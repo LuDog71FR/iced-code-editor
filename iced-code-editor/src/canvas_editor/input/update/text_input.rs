@@ -122,18 +122,8 @@ impl CodeEditor {
                     continue;
                 }
 
-                let mut cmd = InsertCharCommand::new(pos.0, pos.1, ch, pos);
-                let mut cursor_pos = pos;
-                cmd.execute(&mut self.buffer, &mut cursor_pos);
-                self.cursors.as_mut_slice()[idx].position = cursor_pos;
-                adjust_other_cursors(
-                    self.cursors.as_mut_slice(),
-                    idx,
-                    pos.0,
-                    pos.1,
-                    EditType::InsertChar,
-                );
-                self.history.push(Box::new(cmd));
+                let cmd = InsertCharCommand::new(pos.0, pos.1, ch, pos);
+                self.execute_at_cursor(idx, cmd, EditType::InsertChar);
             }
         }
 
@@ -476,19 +466,13 @@ impl CodeEditor {
             };
             let indent_len = indent.chars().count();
 
-            let mut cmd =
+            let cmd =
                 InsertNewlineCommand::with_indent(pos.0, pos.1, pos, indent);
-            let mut cursor_pos = pos;
-            cmd.execute(&mut self.buffer, &mut cursor_pos);
-            self.cursors.as_mut_slice()[idx].position = cursor_pos;
-            adjust_other_cursors(
-                self.cursors.as_mut_slice(),
+            self.execute_at_cursor(
                 idx,
-                pos.0,
-                pos.1,
+                cmd,
                 EditType::InsertNewline { indent_len },
             );
-            self.history.push(Box::new(cmd));
         }
 
         if replaces_selection && !keep_vim_group {

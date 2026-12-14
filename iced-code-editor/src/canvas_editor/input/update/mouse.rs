@@ -33,6 +33,15 @@ impl CodeEditor {
         self.focus_locked = false;
     }
 
+    /// Shared start of a plain, Shift, double or triple click: takes focus,
+    /// closes the typing undo group, and collapses any multi-cursor state to
+    /// the primary cursor, which the caller then places.
+    fn begin_selecting_click(&mut self) {
+        self.take_focus_from_click();
+        self.end_grouping_if_active();
+        self.cursors.remove_all_but_primary();
+    }
+
     /// Handles mouse click operations.
     ///
     /// Sets focus, ends command grouping, positions cursor, starts selection tracking.
@@ -48,14 +57,7 @@ impl CodeEditor {
         &mut self,
         point: iced::Point,
     ) -> Task<Message> {
-        self.take_focus_from_click();
-
-        // End grouping on mouse click
-        self.end_grouping_if_active();
-
-        // Regular click collapses any multi-cursor state to a single cursor
-        // positioned at the click location.
-        self.cursors.remove_all_but_primary();
+        self.begin_selecting_click();
 
         self.handle_mouse_click(point);
         self.reset_cursor_blink();
@@ -83,9 +85,7 @@ impl CodeEditor {
         &mut self,
         point: iced::Point,
     ) -> Task<Message> {
-        self.take_focus_from_click();
-        self.end_grouping_if_active();
-        self.cursors.remove_all_but_primary();
+        self.begin_selecting_click();
 
         let primary = self.cursors.primary_mut();
         let anchor = primary.anchor.unwrap_or(primary.position);
@@ -257,9 +257,7 @@ impl CodeEditor {
         &mut self,
         point: iced::Point,
     ) -> Task<Message> {
-        self.take_focus_from_click();
-        self.end_grouping_if_active();
-        self.cursors.remove_all_but_primary();
+        self.begin_selecting_click();
         if let Some((line, col)) = self.calculate_cursor_from_point(point) {
             let line_content = self.buffer.line(line);
             let start = Self::word_start_in_line(line_content, col);
@@ -287,9 +285,7 @@ impl CodeEditor {
         &mut self,
         point: iced::Point,
     ) -> Task<Message> {
-        self.take_focus_from_click();
-        self.end_grouping_if_active();
-        self.cursors.remove_all_but_primary();
+        self.begin_selecting_click();
         if let Some((line, _col)) = self.calculate_cursor_from_point(point) {
             let line_len = self.buffer.line_len(line);
             let cursor = self.cursors.primary_mut();
@@ -342,6 +338,21 @@ impl CodeEditor {
 mod tests {
     use super::*;
     use crate::canvas_editor::ArrowDirection;
+
+    #[test]
+    fn test_begin_selecting_click_focuses_and_keeps_only_primary() {
+        let mut editor = CodeEditor::new("abc\ndef", "rs");
+        editor.focus_locked = true;
+        editor.cursors.add_cursor((1, 1));
+        editor.is_grouping = true;
+
+        editor.begin_selecting_click();
+
+        assert!(editor.has_canvas_focus);
+        assert!(!editor.focus_locked);
+        assert!(!editor.is_grouping);
+        assert_eq!(editor.cursors.len(), 1);
+    }
 
     #[test]
     fn drag_speed_ramps_and_stops_inside_or_at_document_end() {

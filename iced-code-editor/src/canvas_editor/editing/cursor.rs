@@ -287,22 +287,7 @@ impl CodeEditor {
         start: (usize, usize),
         motion: VimMotion,
     ) -> (usize, usize) {
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum Class {
-            Space,
-            Word,
-            Punctuation,
-        }
-
-        fn class(ch: char) -> Class {
-            if ch.is_whitespace() {
-                Class::Space
-            } else if ch.is_alphanumeric() || ch == '_' {
-                Class::Word
-            } else {
-                Class::Punctuation
-            }
-        }
+        use super::word::{Class, class};
 
         if chars.is_empty() {
             return (0, 0);
@@ -845,18 +830,13 @@ impl CodeEditor {
             idx = idx.saturating_sub(1);
         }
 
-        // If current char is not a word char, check if previous was (we might be just after the word)
+        // Not on a word character: right after a word, `idx` already is
+        // its (exclusive) end, e.g. 3 for the space in "foo ".
         if !Self::is_word_char(chars[idx]) {
             if idx > 0 && Self::is_word_char(chars[idx - 1]) {
-                // We are just after a word, so idx is the end (exclusive)
-                // But wait, if we are at the space after "foo", idx points to space.
-                // "foo " -> ' ' is at 3. word_end should be 3.
-                // So if chars[idx] is not word char, and chars[idx-1] IS, then idx is the end.
                 return idx;
-            } else {
-                // Not on a word
-                return col.min(chars.len());
             }
+            return col.min(chars.len());
         }
 
         // If we are on a word char, scan forward

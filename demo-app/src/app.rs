@@ -17,8 +17,6 @@ use crate::decorations;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::types::EditorToggle;
 use crate::types::{EditorId, FontOption, Template};
-#[cfg(not(target_arch = "wasm32"))]
-use iced::mouse;
 use iced::widget::text_editor;
 use iced::widget::text_editor::{Action, Edit, Motion};
 use iced::{Event, Subscription, Task, Theme, event, window};
@@ -37,7 +35,7 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 mod files;
 mod message;
@@ -103,21 +101,16 @@ fn shift_cursor_up(
     }
 }
 
-/// Delay in milliseconds before hiding the hover tooltip when the cursor leaves the window.
-#[cfg(not(target_arch = "wasm32"))]
-const LSP_HOVER_CURSOR_LEFT_MS: u64 = 400;
-/// Delay in milliseconds before hiding the hover tooltip after the mouse exits the tooltip.
-#[cfg(not(target_arch = "wasm32"))]
-const LSP_HOVER_TOOLTIP_EXIT_MS: u64 = 300;
-/// Delay in milliseconds before hiding the hover tooltip after the cursor leaves the editor.
-#[cfg(not(target_arch = "wasm32"))]
-const LSP_HOVER_HIDE_DELAY_MS: u64 = 500;
-
+/// Progress a language server reports for one long-running task
+/// (`$/progress`), shown next to the server's name in the editor pane.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct LspProgress {
+    /// Short title of the task, such as `Indexing`.
     pub title: String,
+    /// Optional detail about the current step.
     pub message: Option<String>,
+    /// Completion percentage, when the server reports one.
     pub percentage: Option<u32>,
 }
 
@@ -224,23 +217,10 @@ greet("World")
         };
 
         let mut editor = Self::new_editor(default_content);
-        let font = current_font.font();
-        editor.set_font(font);
+        editor.set_font(current_font.font());
 
-        // Initial tab
-        let tab_id = EditorId(0);
-        let tab = EditorTab {
-            id: tab_id,
-            editor,
-            file_path: None,
-            is_dirty: false,
-            decorated: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            lsp_server_key: None,
-        };
-
-        let tabs = vec![tab];
-        let active_tab_id = tab_id;
+        let active_tab_id = EditorId(0);
+        let tabs = vec![EditorTab::new(active_tab_id, editor, None)];
         let next_tab_id = 1;
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -436,9 +416,7 @@ greet("World")
         #[cfg(target_arch = "wasm32")]
         let lsp_task = Task::none();
 
-        let mut tasks = Vec::new();
-        tasks.push(lsp_task);
-
+        let mut tasks = vec![lsp_task];
         for tab in &mut self.tabs {
             let id = tab.id;
             tasks.push(
@@ -513,23 +491,6 @@ greet("World")
         let line_count = editor.content().lines().count();
         self.log("OUTPUT", &format!("Script has {} lines", line_count));
         self.log("OUTPUT", "Execution completed (simulated)");
-        Task::none()
-    }
-
-    /// Handles changes to the text input field.
-    fn handle_text_input_changed(&mut self, value: String) -> Task<Message> {
-        self.text_input_value = value;
-        for tab in &mut self.tabs {
-            tab.editor.lose_focus();
-        }
-        Task::none()
-    }
-
-    /// Handles clicks on the text input field.
-    fn handle_text_input_clicked(&mut self) -> Task<Message> {
-        for tab in &mut self.tabs {
-            tab.editor.lose_focus();
-        }
         Task::none()
     }
 
@@ -614,62 +575,23 @@ greet("World")
             }
             Message::EditorMouseEntered(_editor_id) => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.lsp_overlay_editor == Some(_editor_id) {
-                    self.lsp_hover_hide_deadline = None;
-                }
+                self.handle_editor_mouse_entered(_editor_id);
                 Task::none()
             }
             Message::EditorMouseExited(_editor_id) => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.lsp_overlay_editor == Some(_editor_id)
-                    && self.lsp_overlay.hover_visible
-                    && !self.lsp_overlay.hover_engaged()
-                {
-                    self.lsp_hover_hide_deadline = Some(
-                        Instant::now()
-                            + Duration::from_millis(LSP_HOVER_HIDE_DELAY_MS),
-                    );
-                }
+                self.handle_editor_mouse_exited(_editor_id);
                 Task::none()
             }
             Message::Tick => self.handle_tick(),
             Message::WindowEvent(event) => {
-                if let Event::Window(window_event) = &event
-                    && let window::Event::Resized(size) = window_event
-                {
+                if let Event::Window(window::Event::Resized(size)) = &event {
                     self.window_width = size.width;
                     self.check_tabs_overflow();
                 }
 
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    if matches!(event, Event::Mouse(mouse::Event::CursorLeft))
-                        && self.lsp_overlay.hover_visible
-                    {
-                        self.lsp_overlay.hover_interactive = false;
-                        self.lsp_overlay.set_hover_menu_hovered(false);
-                        self.lsp_hover_hide_deadline = Some(
-                            Instant::now()
-                                + Duration::from_millis(
-                                    LSP_HOVER_CURSOR_LEFT_MS,
-                                ),
-                        );
-                    }
-
-                    // Handle Escape key to close completion
-                    if let Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                        key:
-                            iced::keyboard::Key::Named(
-                                iced::keyboard::key::Named::Escape,
-                            ),
-                        ..
-                    }) = &event
-                        && self.lsp_overlay.completion_visible
-                    {
-                        self.lsp_overlay.clear_completions();
-                        self.clear_overlay_editor_if_no_hover();
-                    }
-                }
+                self.handle_lsp_window_event(&event);
                 Task::none()
             }
             // Templates and execution
@@ -679,9 +601,14 @@ greet("World")
             Message::RunCode => self.handle_run_code(),
             // Text input
             Message::TextInputChanged(value) => {
-                self.handle_text_input_changed(value)
+                self.text_input_value = value;
+                self.blur_editors();
+                Task::none()
             }
-            Message::TextInputClicked => self.handle_text_input_clicked(),
+            Message::TextInputClicked => {
+                self.blur_editors();
+                Task::none()
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Message::JumpToFile(path, line, col) => {
                 self.handle_jump_to_file(path, line, col)
@@ -691,154 +618,14 @@ greet("World")
                 self.handle_file_opened_and_jump(result)
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Message::LspOverlay(msg) => {
-                use iced_code_editor::LspOverlayMessage;
-                match msg {
-                    LspOverlayMessage::HoverEntered => {
-                        self.lsp_overlay.hover_interactive = true;
-                        self.lsp_overlay.set_hover_menu_hovered(false);
-                        self.lsp_hover_hide_deadline = None;
-                        self.lsp_hover_pending = None;
-                        Task::none()
-                    }
-                    LspOverlayMessage::HoverAction(action) => {
-                        self.lsp_overlay.hover_action(action);
-                        Task::none()
-                    }
-                    LspOverlayMessage::HoverCopy => {
-                        // A menu can extend beyond the card. Ignore the old
-                        // exit deadline while showing the copy confirmation.
-                        if !self.lsp_overlay.hover_interactive {
-                            self.lsp_hover_hide_deadline =
-                                Some(Instant::now() + Duration::from_secs(2));
-                        }
-                        self.lsp_overlay.copy_hover()
-                    }
-                    LspOverlayMessage::HoverCopyExpired(started) => {
-                        self.lsp_overlay.finish_hover_copy(started);
-                        Task::none()
-                    }
-                    LspOverlayMessage::HoverMenuHovered(hovered) => {
-                        self.lsp_overlay.set_hover_menu_hovered(hovered);
-                        Task::none()
-                    }
-                    LspOverlayMessage::HoverExited => {
-                        self.lsp_overlay.hover_interactive = false;
-                        self.lsp_hover_hide_deadline = Some(
-                            Instant::now()
-                                + Duration::from_millis(
-                                    LSP_HOVER_TOOLTIP_EXIT_MS,
-                                ),
-                        );
-                        Task::none()
-                    }
-                    LspOverlayMessage::CompletionClosed => {
-                        self.lsp_overlay.completion_visible = false;
-                        self.lsp_overlay.completion_suppressed = false;
-                        self.clear_overlay_editor_if_no_hover();
-                        Task::none()
-                    }
-                    LspOverlayMessage::CompletionSelected(index) => {
-                        self.lsp_applying_completion = true;
-                        let completion = self
-                            .lsp_overlay
-                            .completion_items
-                            .get(index)
-                            .cloned();
-                        if let Some(item) = completion {
-                            self.apply_completion(&item);
-                        }
-                        self.lsp_applying_completion = false;
-                        self.lsp_overlay.completion_visible = false;
-                        self.lsp_overlay.completion_suppressed = true;
-                        self.clear_overlay_editor_if_no_hover();
-                        Task::none()
-                    }
-                    LspOverlayMessage::CompletionNavigateUp => {
-                        self.navigate_completion(-1)
-                    }
-                    LspOverlayMessage::CompletionNavigateDown => {
-                        self.navigate_completion(1)
-                    }
-                    LspOverlayMessage::CompletionConfirm => {
-                        if self.lsp_overlay.completion_visible {
-                            self.lsp_applying_completion = true;
-                            let completion = self
-                                .lsp_overlay
-                                .selected_item()
-                                .map(str::to_owned);
-                            if let Some(item) = completion {
-                                self.apply_completion(&item);
-                            }
-                            self.lsp_applying_completion = false;
-                            self.lsp_overlay.completion_visible = false;
-                            self.lsp_overlay.completion_suppressed = true;
-                            self.clear_overlay_editor_if_no_hover();
-                        }
-                        Task::none()
-                    }
-                }
-            }
+            Message::LspOverlay(msg) => self.handle_lsp_overlay(msg),
             // Tab management
-            Message::CloseTab(id) => {
-                if self.tabs.len() > 1 {
-                    if let Some(index) =
-                        self.tabs.iter().position(|t| t.id == id)
-                    {
-                        self.tabs.remove(index);
-                        if self.active_tab_id == id {
-                            // Select the last tab or the one before the removed one
-                            let new_index = if index >= self.tabs.len() {
-                                self.tabs.len() - 1
-                            } else {
-                                index
-                            };
-                            self.active_tab_id = self.tabs[new_index].id;
-                        }
-                        self.check_tabs_overflow();
-                    }
-                } else {
-                    // Don't close the last tab, just clear it?
-                    // Or close app? User said "can close file".
-                    // If it's the last tab, maybe just reset it to empty?
-                    if let Some(tab) = self.tabs.first_mut() {
-                        let default_content = "";
-                        let _ = tab.editor.reset(default_content);
-                        tab.file_path = None;
-                        tab.editor.set_syntax(Self::UNTITLED_SYNTAX);
-                        tab.editor.set_reveal_in_file_manager_enabled(false);
-                        tab.is_dirty = false;
-                    }
-                    self.check_tabs_overflow();
-                }
-                Task::none()
-            }
+            Message::CloseTab(id) => self.handle_close_tab(id),
             Message::SelectTab(id) => {
                 self.active_tab_id = id;
                 Task::none()
             }
-            Message::NewTab => {
-                // Always creates a fresh tab (unlike `open_content_in_tab`,
-                // which may reuse an empty active tab) — an explicit "new
-                // tab" action must always produce a new one.
-                let new_id = EditorId(self.next_tab_id);
-                self.next_tab_id += 1;
-
-                let editor = self.configured_editor("");
-                let tab = EditorTab {
-                    id: new_id,
-                    editor,
-                    file_path: None,
-                    is_dirty: false,
-                    decorated: false,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    lsp_server_key: None,
-                };
-                self.tabs.push(tab);
-                self.active_tab_id = new_id;
-                self.check_tabs_overflow();
-                Task::none()
-            }
+            Message::NewTab => self.handle_new_tab(),
         }
     }
 

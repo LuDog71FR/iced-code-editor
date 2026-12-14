@@ -1,5 +1,6 @@
 //! Message handling and update logic.
 
+use crate::canvas_editor::editing::command::Command;
 use crate::canvas_editor::{
     CodeEditor, LspEditSnapshot, Message, VimMode, cursor_set, lsp,
 };
@@ -100,6 +101,31 @@ impl CodeEditor {
     // =========================================================================
     // Helper Methods
     // =========================================================================
+
+    /// Runs `command` at cursor `idx` and records it for undo.
+    ///
+    /// The cursor moves to where the command leaves it, and every other
+    /// cursor (and anchor) is shifted as described by `kind`, an edit made at
+    /// the cursor's position before the command ran.
+    pub(crate) fn execute_at_cursor(
+        &mut self,
+        idx: usize,
+        mut command: impl Command + 'static,
+        kind: EditType,
+    ) {
+        let pos = self.cursors.as_slice()[idx].position;
+        let mut cursor_pos = pos;
+        command.execute(&mut self.buffer, &mut cursor_pos);
+        self.cursors.as_mut_slice()[idx].position = cursor_pos;
+        adjust_other_cursors(
+            self.cursors.as_mut_slice(),
+            idx,
+            pos.0,
+            pos.1,
+            kind,
+        );
+        self.history.push(Box::new(command));
+    }
 
     /// Performs common cleanup operations after edit operations.
     ///
@@ -343,6 +369,33 @@ mod text_input;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas_editor::editing::command::InsertCharCommand;
+
+    #[test]
+    fn test_execute_at_cursor_moves_cursor_shifts_others_and_records_undo() {
+        let mut editor = CodeEditor::new("abc", "rs");
+        editor.cursors.primary_mut().position = (0, 1);
+        editor.cursors.add_cursor((0, 2));
+        let idx = editor
+            .cursors
+            .as_slice()
+            .iter()
+            .position(|cursor| cursor.position == (0, 1))
+            .unwrap_or_default();
+
+        editor.execute_at_cursor(
+            idx,
+            InsertCharCommand::new(0, 1, 'x', (0, 1)),
+            EditType::InsertChar,
+        );
+
+        assert_eq!(editor.buffer.line(0), "axbc");
+        let mut positions: Vec<_> =
+            editor.cursors.as_slice().iter().map(|c| c.position).collect();
+        positions.sort_unstable();
+        assert_eq!(positions, vec![(0, 2), (0, 3)]);
+        assert!(editor.history.can_undo());
+    }
 
     #[test]
     fn test_edit_increments_revision_and_clears_visual_lines_cache() {

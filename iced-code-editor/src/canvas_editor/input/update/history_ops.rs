@@ -14,20 +14,7 @@ impl CodeEditor {
         // End any current grouping before undoing
         self.end_grouping_if_active();
 
-        let mut cursor_pos = self.cursors.primary_position();
-        if self.history.undo(&mut self.buffer, &mut cursor_pos) {
-            self.cursors.primary_mut().position = cursor_pos;
-            self.clear_selection();
-            // An undone command (especially a composite like "Replace All") may
-            // touch lines anywhere in the document, so reset the highlight cache
-            // entirely rather than trusting the cursor as the change origin.
-            self.pre_edit_line = 0;
-            self.pre_edit_last_line = usize::MAX;
-            self.finish_edit_operation();
-            self.scroll_to_cursor()
-        } else {
-            Task::none()
-        }
+        self.apply_history_step(false)
     }
 
     /// Handles redo operations.
@@ -36,25 +23,64 @@ impl CodeEditor {
     ///
     /// A `Task<Message>` that scrolls to cursor if redo succeeded
     pub(crate) fn handle_redo_msg(&mut self) -> Task<Message> {
+        self.apply_history_step(true)
+    }
+
+    /// Undoes (`redo == false`) or redoes the last history step.
+    ///
+    /// On success the primary cursor lands where the command left it, the
+    /// selection is cleared, and the edit is finished as if typed. Returns a
+    /// task that scrolls to the cursor, or `Task::none()` when there was
+    /// nothing to undo or redo.
+    fn apply_history_step(&mut self, redo: bool) -> Task<Message> {
         let mut cursor_pos = self.cursors.primary_position();
-        if self.history.redo(&mut self.buffer, &mut cursor_pos) {
-            self.cursors.primary_mut().position = cursor_pos;
-            self.clear_selection();
-            // A redone command may touch lines anywhere; reset the highlight
-            // cache entirely (see `handle_undo_msg`).
-            self.pre_edit_line = 0;
-            self.pre_edit_last_line = usize::MAX;
-            self.finish_edit_operation();
-            self.scroll_to_cursor()
+        let applied = if redo {
+            self.history.redo(&mut self.buffer, &mut cursor_pos)
         } else {
-            Task::none()
+            self.history.undo(&mut self.buffer, &mut cursor_pos)
+        };
+        if !applied {
+            return Task::none();
         }
+        self.cursors.primary_mut().position = cursor_pos;
+        self.clear_selection();
+        // An undone or redone command (especially a composite like
+        // "Replace All") may touch lines anywhere in the document, so reset
+        // the highlight cache entirely rather than trusting the cursor as the
+        // change origin.
+        self.pre_edit_line = 0;
+        self.pre_edit_last_line = usize::MAX;
+        self.finish_edit_operation();
+        self.scroll_to_cursor()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_apply_history_step_round_trips_and_reports_empty_history() {
+        let mut editor = CodeEditor::new("ab", "rs");
+        editor.request_focus();
+        editor.has_canvas_focus = true;
+        editor.focus_locked = false;
+        editor.cursors.primary_mut().position = (0, 2);
+        let _ = editor.update(&Message::CharacterInput('c'));
+        editor.end_grouping_if_active();
+
+        let _ = editor.apply_history_step(false);
+        assert_eq!(editor.buffer.line(0), "ab");
+        assert_eq!(editor.cursors.primary_position(), (0, 2));
+
+        let _ = editor.apply_history_step(true);
+        assert_eq!(editor.buffer.line(0), "abc");
+
+        // Nothing left to redo: the buffer is untouched.
+        let revision = editor.buffer_revision;
+        let _ = editor.apply_history_step(true);
+        assert_eq!(editor.buffer_revision, revision);
+    }
 
     #[test]
     fn test_undo_char_insert() {

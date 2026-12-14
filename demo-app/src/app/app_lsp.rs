@@ -6,9 +6,38 @@
 
 use super::{DemoApp, EditorId, LspProgress, Template};
 use crate::app::Message;
+use iced::Point;
+use iced::Task;
+use iced::widget::Id;
+use iced::widget::operation::scroll_to;
+use iced::widget::scrollable;
+use iced::{Event, keyboard, mouse};
+use iced_code_editor::{
+    ArrowDirection, Diagnostic, DiagnosticSeverity, LspDocument, LspEvent,
+    LspLanguage, LspOverlayMessage, LspPosition, LspProcessClient,
+    Message as EditorMessage, lsp_language_for_extension,
+    lsp_language_for_path,
+};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use url::Url;
 
-/// Delay in milliseconds before a hover request is sent after the cursor stops.
-const LSP_HOVER_REQUEST_DELAY_MS: u64 = 400;
+/// Delay before a hover request is sent after the cursor stops.
+const LSP_HOVER_REQUEST_DELAY: Duration = Duration::from_millis(400);
+
+/// Delay before hiding the hover tooltip when the cursor leaves the window.
+const LSP_HOVER_CURSOR_LEFT_DELAY: Duration = Duration::from_millis(400);
+
+/// Delay before hiding the hover tooltip after the mouse exits the tooltip.
+const LSP_HOVER_TOOLTIP_EXIT_DELAY: Duration = Duration::from_millis(300);
+
+/// Delay before hiding the hover tooltip after the cursor leaves the editor.
+const LSP_HOVER_EDITOR_EXIT_DELAY: Duration = Duration::from_millis(500);
+
+/// How long the tooltip stays up after a copy made from its context menu,
+/// so the copy confirmation can be read.
+const LSP_HOVER_COPY_DELAY: Duration = Duration::from_secs(2);
 
 /// How long a save waits for the formatting reply before writing the file
 /// unformatted.
@@ -18,28 +47,14 @@ const LSP_HOVER_REQUEST_DELAY_MS: u64 = 400;
 /// replies come back in well under a second; this is generous headroom for a
 /// loaded server while keeping the worst case short enough that the save still
 /// feels like one.
-const LSP_FORMAT_TIMEOUT_MS: u64 = 2_000;
-use iced::Point;
-use iced::Task;
-use iced::widget::Id;
-use iced::widget::operation::scroll_to;
-use iced::widget::scrollable;
-use iced_code_editor::{
-    ArrowDirection, Diagnostic, DiagnosticSeverity, LspDocument, LspEvent,
-    LspLanguage, LspPosition, LspProcessClient, Message as EditorMessage,
-    lsp_language_for_extension, lsp_language_for_path,
-};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
-use url::Url;
+const LSP_FORMAT_TIMEOUT: Duration = Duration::from_millis(2_000);
 
 /// Maximum LSP events processed in one [`DemoApp::drain_lsp_events`] call.
 ///
-/// The event channel is unbounded, so without a per-tick budget a server that
-/// floods it would hold the UI thread in the drain loop for as long as the
-/// backlog took to process. Whatever is left over is picked up on the next
-/// tick, which keeps the frame time bounded instead of the queue.
+/// Without a per-tick budget, a server that keeps the event queue full would
+/// hold the UI thread in the drain loop for as long as it kept talking.
+/// Whatever is left over is picked up on the next tick, which keeps the frame
+/// time bounded.
 const MAX_LSP_EVENTS_PER_TICK: usize = 256;
 
 /// Returns the LSP language for a built-in template (all use Lua).
@@ -75,7 +90,7 @@ pub(super) struct LspFormatPending {
     pub(super) editor_id: EditorId,
     /// Whether the document must be written to disk once the edits land.
     pub(super) save_after: bool,
-    /// When the request stops being waited on — see [`LSP_FORMAT_TIMEOUT_MS`].
+    /// When the request stops being waited on — see [`LSP_FORMAT_TIMEOUT`].
     pub(super) expires_at: Instant,
 }
 
@@ -202,9 +217,7 @@ impl DemoApp {
         if completion_text.is_empty() {
             return;
         }
-        if let Some(tab) =
-            self.tabs.iter_mut().find(|t| t.id == self.active_tab_id)
-        {
+        if let Some(tab) = self.get_active_tab() {
             let content = tab.editor.content();
             let (line, col) = tab.editor.cursor_position();
 
@@ -291,7 +304,7 @@ impl DemoApp {
         &self,
         editor_id: EditorId,
     ) -> Option<&'static str> {
-        self.tabs.iter().find(|t| t.id == editor_id)?.lsp_server_key
+        self.find_tab(editor_id)?.lsp_server_key
     }
 
     /// Sets the LSP server key for the specified editor
@@ -300,7 +313,7 @@ impl DemoApp {
         editor_id: EditorId,
         server: Option<&'static str>,
     ) {
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == editor_id) {
+        if let Some(tab) = self.get_tab(editor_id) {
             tab.lsp_server_key = server;
         }
     }
@@ -507,14 +520,12 @@ impl DemoApp {
 
         // Find the text position at the mouse point
         let (anchor, pointer_position) =
-            if let Some(tab) = self.tabs.iter().find(|t| t.id == editor_id) {
+            self.find_tab(editor_id).map_or((None, None), |tab| {
                 (
                     tab.editor.lsp_hover_anchor_at_point(point),
                     tab.editor.lsp_position_at_point(point),
                 )
-            } else {
-                (None, None)
-            };
+            });
 
         let Some((position, anchor_point)) = anchor else {
             // No valid anchor point - schedule hide if hover is visible
@@ -524,20 +535,13 @@ impl DemoApp {
                 return;
             }
             if self.lsp_overlay.hover_visible {
-                self.lsp_hover_hide_deadline = Some(
-                    Instant::now()
-                        + Duration::from_millis(LSP_HOVER_REQUEST_DELAY_MS),
-                );
+                self.schedule_hover_hide(LSP_HOVER_REQUEST_DELAY);
             }
             return;
         };
 
         // Skip if hovering over the same position
-        if let Some((last_editor, last_position)) = self.lsp_hover_anchor
-            && last_editor == editor_id
-            && last_position.line == position.line
-            && last_position.character == position.character
-        {
+        if self.lsp_hover_anchor == Some((editor_id, position)) {
             return;
         }
 
@@ -549,8 +553,7 @@ impl DemoApp {
             position,
             pointer_position,
             point: anchor_point,
-            ready_at: Instant::now()
-                + Duration::from_millis(LSP_HOVER_REQUEST_DELAY_MS),
+            ready_at: Instant::now() + LSP_HOVER_REQUEST_DELAY,
         });
         self.lsp_hover_hide_deadline = None;
     }
@@ -571,23 +574,22 @@ impl DemoApp {
             if now >= pending.ready_at {
                 // Collect the diagnostics under the pointer, then send the
                 // hover request to the LSP server
-                let (diagnostics, request_sent) = if let Some(tab) =
-                    self.tabs.iter_mut().find(|t| t.id == pending.editor_id)
-                {
-                    let diagnostics =
-                        pending.pointer_position.and_then(|position| {
-                            diagnostics_hover_markdown(
-                                &tab.editor.diagnostics_at(position),
-                            )
-                        });
-                    tab.editor.lsp_flush_pending_changes();
-                    let sent = tab
-                        .editor
-                        .lsp_request_hover_at_position(pending.position);
-                    (diagnostics, sent)
-                } else {
-                    (None, false)
-                };
+                let (diagnostics, request_sent) =
+                    if let Some(tab) = self.get_tab(pending.editor_id) {
+                        let diagnostics =
+                            pending.pointer_position.and_then(|position| {
+                                diagnostics_hover_markdown(
+                                    &tab.editor.diagnostics_at(position),
+                                )
+                            });
+                        tab.editor.lsp_flush_pending_changes();
+                        let sent = tab
+                            .editor
+                            .lsp_request_hover_at_position(pending.position);
+                        (diagnostics, sent)
+                    } else {
+                        (None, false)
+                    };
 
                 self.lsp_hover_diagnostics = diagnostics;
                 if let Some(text) = &self.lsp_hover_diagnostics {
@@ -651,10 +653,142 @@ impl DemoApp {
     }
 
     /// Clears `lsp_overlay_editor` when the hover tooltip is no longer visible.
-    pub(super) fn clear_overlay_editor_if_no_hover(&mut self) {
+    fn clear_overlay_editor_if_no_hover(&mut self) {
         if !self.lsp_overlay.hover_visible {
             self.lsp_overlay_editor = None;
         }
+    }
+
+    /// Hides the completion menu, releasing the overlay unless the hover
+    /// tooltip still needs it.
+    pub(super) fn dismiss_completions(&mut self) {
+        self.lsp_overlay.clear_completions();
+        self.clear_overlay_editor_if_no_hover();
+    }
+
+    /// Applies `completion`, if any, then closes the menu and keeps it
+    /// closed until the user types a word character again.
+    ///
+    /// [`Self::lsp_applying_completion`] stays set while the text goes in, so
+    /// the edit is not mistaken for typing that should re-filter the menu.
+    fn accept_completion(&mut self, completion: Option<String>) {
+        self.lsp_applying_completion = true;
+        if let Some(item) = completion {
+            self.apply_completion(&item);
+        }
+        self.lsp_applying_completion = false;
+        self.lsp_overlay.completion_visible = false;
+        self.lsp_overlay.completion_suppressed = true;
+        self.clear_overlay_editor_if_no_hover();
+    }
+
+    /// Schedules the hover tooltip to hide once `delay` has passed, unless
+    /// the pointer comes back first.
+    fn schedule_hover_hide(&mut self, delay: Duration) {
+        self.lsp_hover_hide_deadline = Some(Instant::now() + delay);
+    }
+
+    /// Keeps the hover tooltip up when the pointer re-enters the editor that
+    /// owns it.
+    pub(super) fn handle_editor_mouse_entered(&mut self, editor_id: EditorId) {
+        if self.lsp_overlay_editor == Some(editor_id) {
+            self.lsp_hover_hide_deadline = None;
+        }
+    }
+
+    /// Schedules the hover tooltip to hide when the pointer leaves the editor
+    /// that owns it, unless the user is interacting with the tooltip.
+    pub(super) fn handle_editor_mouse_exited(&mut self, editor_id: EditorId) {
+        if self.lsp_overlay_editor == Some(editor_id)
+            && self.lsp_overlay.hover_visible
+            && !self.lsp_overlay.hover_engaged()
+        {
+            self.schedule_hover_hide(LSP_HOVER_EDITOR_EXIT_DELAY);
+        }
+    }
+
+    /// Reacts to the window-level events the overlay cares about.
+    ///
+    /// The pointer leaving the window schedules the tooltip to hide, and
+    /// Escape closes the completion menu. Both arrive through the
+    /// subscription rather than a widget, which never sees them.
+    pub(super) fn handle_lsp_window_event(&mut self, event: &Event) {
+        if matches!(event, Event::Mouse(mouse::Event::CursorLeft))
+            && self.lsp_overlay.hover_visible
+        {
+            self.lsp_overlay.hover_interactive = false;
+            self.lsp_overlay.set_hover_menu_hovered(false);
+            self.schedule_hover_hide(LSP_HOVER_CURSOR_LEFT_DELAY);
+        }
+
+        if let Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        }) = event
+            && self.lsp_overlay.completion_visible
+        {
+            self.dismiss_completions();
+        }
+    }
+
+    /// Handles a message emitted by the hover tooltip or the completion menu.
+    pub(super) fn handle_lsp_overlay(
+        &mut self,
+        message: LspOverlayMessage,
+    ) -> Task<Message> {
+        match message {
+            LspOverlayMessage::HoverEntered => {
+                self.lsp_overlay.hover_interactive = true;
+                self.lsp_overlay.set_hover_menu_hovered(false);
+                self.lsp_hover_hide_deadline = None;
+                self.lsp_hover_pending = None;
+            }
+            LspOverlayMessage::HoverAction(action) => {
+                self.lsp_overlay.hover_action(action);
+            }
+            LspOverlayMessage::HoverCopy => {
+                // A menu can extend beyond the card. Ignore the old exit
+                // deadline while showing the copy confirmation.
+                if !self.lsp_overlay.hover_interactive {
+                    self.schedule_hover_hide(LSP_HOVER_COPY_DELAY);
+                }
+                return self.lsp_overlay.copy_hover();
+            }
+            LspOverlayMessage::HoverCopyExpired(started) => {
+                self.lsp_overlay.finish_hover_copy(started);
+            }
+            LspOverlayMessage::HoverMenuHovered(hovered) => {
+                self.lsp_overlay.set_hover_menu_hovered(hovered);
+            }
+            LspOverlayMessage::HoverExited => {
+                self.lsp_overlay.hover_interactive = false;
+                self.schedule_hover_hide(LSP_HOVER_TOOLTIP_EXIT_DELAY);
+            }
+            LspOverlayMessage::CompletionClosed => {
+                self.lsp_overlay.completion_visible = false;
+                self.lsp_overlay.completion_suppressed = false;
+                self.clear_overlay_editor_if_no_hover();
+            }
+            LspOverlayMessage::CompletionSelected(index) => {
+                let completion =
+                    self.lsp_overlay.completion_items.get(index).cloned();
+                self.accept_completion(completion);
+            }
+            LspOverlayMessage::CompletionNavigateUp => {
+                return self.navigate_completion(-1);
+            }
+            LspOverlayMessage::CompletionNavigateDown => {
+                return self.navigate_completion(1);
+            }
+            LspOverlayMessage::CompletionConfirm => {
+                if self.lsp_overlay.completion_visible {
+                    let completion =
+                        self.lsp_overlay.selected_item().map(str::to_owned);
+                    self.accept_completion(completion);
+                }
+            }
+        }
+        Task::none()
     }
 
     /// Asks the language server to format the whole document.
@@ -683,8 +817,7 @@ impl DemoApp {
             return false;
         }
 
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == editor_id)
-        else {
+        let Some(tab) = self.get_tab(editor_id) else {
             self.log("ERROR", "Editor tab not found for formatting");
             return false;
         };
@@ -697,8 +830,7 @@ impl DemoApp {
         self.lsp_format_pending = Some(LspFormatPending {
             editor_id,
             save_after,
-            expires_at: Instant::now()
-                + Duration::from_millis(LSP_FORMAT_TIMEOUT_MS),
+            expires_at: Instant::now() + LSP_FORMAT_TIMEOUT,
         });
         self.log("INFO", "Formatting document...");
         true
@@ -746,8 +878,7 @@ impl DemoApp {
         };
 
         let editor_id = pending.editor_id;
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == editor_id)
-        else {
+        let Some(tab) = self.get_tab(editor_id) else {
             self.log("ERROR", "Editor tab gone before formatting was applied");
             return Task::none();
         };
@@ -786,16 +917,14 @@ impl DemoApp {
     ///
     /// Handles hover responses and completion items from the LSP server, up to
     /// [`MAX_LSP_EVENTS_PER_TICK`] per call. Anything still queued is picked up
-    /// on the next tick: the channel is unbounded, so a server that floods it
-    /// (rust-analyzer emits substantial output on a large workspace) would
-    /// otherwise hold the UI thread here for as long as the backlog took to
-    /// process.
+    /// on the next tick: a server that keeps the queue full (rust-analyzer
+    /// emits substantial output on a large workspace) would otherwise hold the
+    /// UI thread here for as long as it kept talking.
     pub(super) fn drain_lsp_events(&mut self) -> Task<Message> {
         let Some(receiver) = self.lsp_events.take() else {
             return Task::none();
         };
-        let receiver = receiver;
-        let mut messages = Vec::new();
+        let mut tasks = Vec::new();
         // Collected rather than applied inside the loop: applying an edit
         // needs `&mut self`, which the borrow of the receiver rules out here.
         let mut formatting = Vec::new();
@@ -825,9 +954,7 @@ impl DemoApp {
                     LspEvent::Completion { items } => {
                         // Record cursor position for menu placement
                         let position = self
-                            .tabs
-                            .iter()
-                            .find(|t| t.id == self.active_tab_id)
+                            .find_tab(self.active_tab_id)
                             .and_then(|tab| tab.editor.cursor_screen_position())
                             .unwrap_or(iced::Point::new(4.0, 4.0));
 
@@ -842,11 +969,11 @@ impl DemoApp {
                     // Handle definition response from LSP server
                     LspEvent::Definition { uri, range } => {
                         if let Some(path) = file_uri_to_path(&uri) {
-                            messages.push(Message::JumpToFile(
+                            tasks.push(Task::done(Message::JumpToFile(
                                 path,
                                 range.start.line as usize,
                                 range.start.character as usize,
-                            ));
+                            )));
                         }
                     }
                     // Handle formatting edits from LSP server
@@ -909,15 +1036,10 @@ impl DemoApp {
             self.lsp_events = Some(receiver);
         }
 
-        let mut tasks: Vec<Task<Message>> = messages
-            .into_iter()
-            .map(|msg| Task::perform(async move { msg }, |m| m))
-            .collect();
         for (uri, edits) in formatting {
             tasks.push(self.apply_formatting_edits(&uri, &edits));
         }
-
-        if tasks.is_empty() { Task::none() } else { Task::batch(tasks) }
+        Task::batch(tasks)
     }
 }
 
@@ -1646,6 +1768,125 @@ mod tests {
         assert_eq!(app.lsp_overlay_editor, Some(app.active_tab_id));
     }
 
+    // ---- overlay helpers ----
+
+    #[test]
+    fn test_dismiss_completions_releases_the_overlay_without_a_hover() {
+        let (mut app, _) = DemoApp::new();
+        show_completions(&mut app);
+
+        app.dismiss_completions();
+
+        assert!(!app.lsp_overlay.completion_visible);
+        assert!(app.lsp_overlay_editor.is_none());
+    }
+
+    #[test]
+    fn test_accept_completion_inserts_and_suppresses_the_menu() {
+        let (mut app, _) = DemoApp::new();
+        if let Some(tab) = app.get_active_tab() {
+            let _ = tab.editor.reset("fo");
+            let _ = tab.editor.set_cursor(0, 2);
+        }
+        show_completions(&mut app);
+
+        app.accept_completion(Some("foo".to_string()));
+
+        let content = app.get_active_tab().map(|tab| tab.editor.content());
+        assert_eq!(content.as_deref(), Some("foo"));
+        assert!(!app.lsp_applying_completion);
+        assert!(!app.lsp_overlay.completion_visible);
+        assert!(app.lsp_overlay.completion_suppressed);
+        assert!(app.lsp_overlay_editor.is_none());
+    }
+
+    #[test]
+    fn test_schedule_hover_hide_sets_a_future_deadline() {
+        let (mut app, _) = DemoApp::new();
+
+        app.schedule_hover_hide(Duration::from_secs(60));
+
+        assert!(
+            app.lsp_hover_hide_deadline
+                .is_some_and(|deadline| deadline > Instant::now())
+        );
+    }
+
+    #[test]
+    fn test_editor_mouse_exit_and_entry_drive_the_hide_deadline() {
+        let (mut app, _) = DemoApp::new();
+        let editor_id = app.active_tab_id;
+        app.lsp_overlay.show_hover("docs".to_string());
+        app.lsp_overlay_editor = Some(editor_id);
+
+        app.handle_editor_mouse_exited(EditorId(editor_id.0 + 1));
+        assert!(
+            app.lsp_hover_hide_deadline.is_none(),
+            "another editor does not own the tooltip"
+        );
+
+        app.handle_editor_mouse_exited(editor_id);
+        assert!(app.lsp_hover_hide_deadline.is_some());
+
+        app.handle_editor_mouse_entered(editor_id);
+        assert!(app.lsp_hover_hide_deadline.is_none());
+    }
+
+    #[test]
+    fn test_cursor_leaving_the_window_schedules_the_hover_hide() {
+        let (mut app, _) = DemoApp::new();
+        app.lsp_overlay.show_hover("docs".to_string());
+        app.lsp_overlay.hover_interactive = true;
+
+        app.handle_lsp_window_event(&Event::Mouse(mouse::Event::CursorLeft));
+
+        assert!(!app.lsp_overlay.hover_interactive);
+        assert!(app.lsp_hover_hide_deadline.is_some());
+    }
+
+    #[test]
+    fn test_handle_lsp_overlay_hover_enter_and_exit() {
+        let (mut app, _) = DemoApp::new();
+        app.lsp_overlay.show_hover("docs".to_string());
+        app.schedule_hover_hide(Duration::from_secs(60));
+
+        let _ = app.handle_lsp_overlay(LspOverlayMessage::HoverEntered);
+        assert!(app.lsp_overlay.hover_interactive);
+        assert!(app.lsp_hover_hide_deadline.is_none());
+
+        let _ = app.handle_lsp_overlay(LspOverlayMessage::HoverExited);
+        assert!(!app.lsp_overlay.hover_interactive);
+        assert!(app.lsp_hover_hide_deadline.is_some());
+    }
+
+    #[test]
+    fn test_handle_lsp_overlay_selected_applies_the_clicked_item() {
+        let (mut app, _) = DemoApp::new();
+        if let Some(tab) = app.get_active_tab() {
+            let _ = tab.editor.reset("");
+        }
+        show_completions(&mut app);
+
+        let _ =
+            app.handle_lsp_overlay(LspOverlayMessage::CompletionSelected(0));
+
+        let content = app.get_active_tab().map(|tab| tab.editor.content());
+        assert_eq!(content.as_deref(), Some("foo"));
+        assert!(!app.lsp_overlay.completion_visible);
+    }
+
+    #[test]
+    fn test_handle_lsp_overlay_closed_does_not_suppress_the_menu() {
+        let (mut app, _) = DemoApp::new();
+        show_completions(&mut app);
+
+        let _ = app.handle_lsp_overlay(LspOverlayMessage::CompletionClosed);
+
+        assert!(!app.lsp_overlay.completion_visible);
+        assert!(!app.lsp_overlay.completion_suppressed);
+        assert!(app.lsp_overlay_editor.is_none());
+    }
+
     // ---- document formatting ----
 
     /// Builds a single-line edit replacing `start..end` on line 0.
@@ -1671,8 +1912,7 @@ mod tests {
         LspFormatPending {
             editor_id,
             save_after,
-            expires_at: Instant::now()
-                + Duration::from_millis(LSP_FORMAT_TIMEOUT_MS),
+            expires_at: Instant::now() + LSP_FORMAT_TIMEOUT,
         }
     }
 

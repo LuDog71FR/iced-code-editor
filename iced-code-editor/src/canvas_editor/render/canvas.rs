@@ -5,7 +5,6 @@ use iced::widget::canvas::{self, Action, Geometry};
 use iced::{Event, Rectangle, Theme, keyboard};
 use std::rc::Rc;
 
-use super::text::RenderContext;
 use super::wrapping::VisualLine;
 use crate::canvas_editor::features::color_preview;
 #[cfg(not(target_arch = "wasm32"))]
@@ -94,19 +93,11 @@ impl canvas::Program<Message> for CodeEditor {
                 let (syntax_set, syntax_ref, syntax_theme) =
                     self.resolve_syntax();
 
-                let ctx = RenderContext {
-                    visual_lines: visual_lines_for_content.as_ref(),
-                    bounds_width: bounds.width,
+                let ctx = self.render_context(
+                    visual_lines_for_content.as_ref(),
+                    bounds.width,
                     gutter_width,
-                    line_height: self.line_height,
-                    font_size: self.font_size,
-                    full_char_width: self.full_char_width,
-                    char_width: self.char_width,
-                    font: self.font,
-                    horizontal_scroll_offset: self
-                        .horizontal_scroll_offset
-                        .get(),
-                };
+                );
 
                 // Clip code text to the code area (right of gutter) so that
                 // horizontal scrolling cannot cause text to bleed into the gutter.
@@ -163,19 +154,11 @@ impl canvas::Program<Message> for CodeEditor {
             self.overlay_cache.draw(renderer, bounds.size(), |frame| {
                 // The overlay layer shares the same visual lines, but draws only
                 // elements that change without modifying the buffer content.
-                let ctx = RenderContext {
-                    visual_lines: visual_lines_for_overlay.as_ref(),
-                    bounds_width: bounds.width,
+                let ctx = self.render_context(
+                    visual_lines_for_overlay.as_ref(),
+                    bounds.width,
                     gutter_width,
-                    line_height: self.line_height,
-                    font_size: self.font_size,
-                    full_char_width: self.full_char_width,
-                    char_width: self.char_width,
-                    font: self.font,
-                    horizontal_scroll_offset: self
-                        .horizontal_scroll_offset
-                        .get(),
-                };
+                );
 
                 let margin = self.gutter_columns().fold_markers;
                 for (idx, visual_line) in visual_lines_for_overlay

@@ -182,10 +182,17 @@ impl SearchState {
         self.update_matches(buffer);
     }
 
+    /// Returns `true` when the query needs the pattern engine
+    /// ([`pattern::find`]) rather than the plain per-line substring scan:
+    /// whole-word or regex mode, or a query spanning several lines.
+    pub(crate) fn uses_pattern_engine(&self) -> bool {
+        self.whole_word || self.use_regex || self.query.contains('\n')
+    }
+
     /// Updates the matches list based on current query and options.
     pub fn update_matches(&mut self, buffer: &TextBuffer) {
         self.pattern_error = None;
-        if self.whole_word || self.use_regex || self.query.contains('\n') {
+        if self.uses_pattern_engine() {
             match pattern::find(self, buffer, Some(MAX_MATCHES)) {
                 Ok(details) => {
                     self.matches =
@@ -236,9 +243,7 @@ impl SearchState {
     ) {
         if self.query.is_empty()
             || self.buffer_line_count == 0
-            || self.whole_word
-            || self.use_regex
-            || self.query.contains('\n')
+            || self.uses_pattern_engine()
         {
             self.update_matches(buffer);
             return;
@@ -890,6 +895,24 @@ impl CodeEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_uses_pattern_engine_for_word_regex_or_multiline_queries() {
+        let mut state = SearchState::new();
+        state.query = "foo".to_owned();
+        assert!(!state.uses_pattern_engine());
+
+        state.whole_word = true;
+        assert!(state.uses_pattern_engine());
+        state.whole_word = false;
+
+        state.use_regex = true;
+        assert!(state.uses_pattern_engine());
+        state.use_regex = false;
+
+        state.query = "foo\nbar".to_owned();
+        assert!(state.uses_pattern_engine());
+    }
 
     #[test]
     fn test_find_matches_case_sensitive() {
