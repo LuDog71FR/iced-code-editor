@@ -62,7 +62,7 @@ Add this to your `Cargo.toml`:
 ```toml
 [dependencies]
 iced = "0.14"
-iced-code-editor = "0.7"
+iced-code-editor = "0.8"
 ```
 
 ### Basic Example
@@ -1028,7 +1028,7 @@ LSP support provides hover documentation, auto-completion, go-to-definition, doc
 
 ```toml
 [dependencies]
-iced-code-editor = { version = "0.7", features = ["lsp-process"] }
+iced-code-editor = { version = "0.8", features = ["lsp-process"] }
 ```
 
 #### Enable/disable LSP on an editor
