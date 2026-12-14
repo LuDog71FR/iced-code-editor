@@ -37,6 +37,7 @@
    - [Virtual Text](#virtual-text)
    - [Range Styles](#range-styles)
    - [Scrollbars](#scrollbars)
+   - [Minimap](#minimap)
    - [Scroll-to-Cursor](#scroll-to-cursor)
    - [Internationalization (i18n)](#internationalization-i18n)
    - [CJK and Asian Character Support](#cjk-and-asian-character-support)
@@ -75,6 +76,7 @@
 10. [Contributing Guidelines](#contributing-guidelines)
     - [Code Style](#code-style)
     - [Pull Request Process](#pull-request-process)
+    - [Publishing a Release](#publishing-a-release)
     - [Commit messages](#commit-messages)
     - [Documentation](#documentation)
 11. [Resources](#resources)
@@ -161,7 +163,8 @@ iced-code-editor/
     │   ├── text.rs              # Glyph drawing, tab/whitespace expansion, guides
     │   ├── highlighting.rs      # Syntax resolution, per-line highlight cache, palettes
     │   ├── token_colors.rs      # Scope-based TokenColors overrides
-    │   ├── gutter.rs            # Line numbers, wrap indicators, fold chevrons
+    │   ├── gutter.rs            # Line numbers (active lines highlighted), wrap indicators, fold chevrons
+    │   ├── minimap.rs           # Opt-in minimap canvas: code overview, thumb, click/drag/wheel
     │   ├── overlays.rs          # Selection/cursor/search highlight, diagnostic underline drawing
     │   ├── wrapping.rs          # Line wrapping (logical <-> visual lines)
     │   ├── search_focus_tests.rs # Search toolbar focus/layout tests
@@ -205,6 +208,7 @@ iced-code-editor/
             ├── text_model.rs       # Per-document UTF-16 position mirror
             ├── pending.rs          # In-flight request tracking
             ├── config.rs           # Per-server configuration
+            ├── hover.rs            # Selectable hover text built from the parsed markdown
             └── overlay.rs          # Hover / completion overlay UI
 ```
 
@@ -759,7 +763,24 @@ pub struct VisualLine {
 - **Virtual-text-aware**: displayed [virtual text](#virtual-text) counts in the width
   of the character it is drawn with. `CodeEditor::wrapping_calculator()` builds the
   calculator with these widths, so every caller wraps the same way.
+- **Composition-aware**: an active IME composition counts in the width of its
+  line, like virtual text (see [Inline composition layout](#inline-composition-layout)).
 - `logical_to_visual()` maps a buffer position to its visual line for cursor placement.
+
+**One viewport width.** `viewport_width` is a `Cell<f32>` that drawing, hit
+testing, wrapping and scroll-to-cursor all read through `viewport_width()`.
+Two places write it:
+
+- `editor_body()` (`render/view.rs`), inside `iced::widget::responsive`, sets it
+  during layout to the available width minus the minimap. It also sets
+  `viewport_height`, recomputes `max_vertical_scroll`, clamps the horizontal
+  offset and calls `update_render_window()`.
+- `draw()` (`render/canvas.rs`) sets it again to the canvas bounds.
+
+Do not rely on `Message::Scrolled` to learn the size. When the document fits in
+the viewport, iced sends no scroll event on resize. The editor then kept the
+old wrap width, and a click after a resize landed on the wrong wrapped row
+(#53, and issue #26 for the horizontal scrollbar).
 
 The result is memoized in `visual_lines_cache`, keyed by buffer revision, viewport
 and gutter width, wrap settings, fold revision, font metrics and virtual text
@@ -810,6 +831,13 @@ itself. `update_gutter_hover` reverses the animation when the pointer leaves.
 On redraw, `advance_fold_hover` samples the opacity and invalidates only the
 overlay cache. The canvas requests frames until the fade finishes. Collapsed
 headers keep their right-pointing chevrons in every mode except `Never`.
+Chevrons are thin strokes in the text color, at 72 % of the fade opacity.
+
+**Active line numbers.** `line_number_color(active)` (`render/gutter.rs`) draws
+the number of every logical line that holds a caret in `Style::text_color`;
+the others use `Style::line_number_color`.
+
+`OnGutterHover` is the default since 0.8.0 (it was `Always`).
 
 ### Sticky Scroll
 
@@ -1703,6 +1731,43 @@ from the `scrollable::Status`:
 The corner radius is larger than the scroller width; the renderer caps it at
 half the width, which gives the pill shape.
 
+### Minimap
+
+**Location:** `render/minimap.rs` (`Minimap` canvas program), `render/view.rs`
+(`editor_body`), `input/update/dispatch.rs` (`Message::MinimapScroll`)
+
+`minimap_enabled` (default `false`; setter in `config.rs`, getter and builder
+generated in `bool_options.rs`) adds a code overview on the right of the
+editor.
+
+**Layout.** `editor_body()` reserves 10 % of the width, clamped to 54–120 px
+and never more than 20 %, and subtracts it from `viewport_width` before
+wrapping. The minimap canvas is the upper layer of a `Stack`, over an empty
+`Space` of the same width. The upper layer captures the press first, so the
+code canvas never sees it as a click outside the editor, and the editor keeps
+its focus and cursor.
+
+**Drawing.** The minimap shows the same rows as the main canvas,
+`visual_lines()`, so it follows folding and wrapping. A row is at most 3 px
+high. On a large file it samples at most one visual row per pixel. Colors come
+only from the per-line highlight cache, and a line without cached spans uses
+the text color, so the minimap never asks syntect to parse the document. The
+`canvas::Cache` is cleared when the `Rc` of the visual lines, the last cached
+spans, the text color or the background changes. `Weak` pointers detect these
+changes without keeping old buffers alive. A second, uncached frame draws the
+viewport thumb (at least 14 px) and a 1 px marker on the primary cursor's row.
+
+**Interaction.** A press on the thumb grabs it at the pressed point; a press
+elsewhere centers the thumb there. Dragging continues outside the minimap
+until the button is released or the window loses focus. The wheel scrolls
+3 lines per notch. Every interaction publishes `Message::MinimapScroll(offset)`.
+The handler clamps the offset to `max_vertical_scroll`, sets `viewport_scroll`,
+calls `update_render_window()`, and returns a `scroll_to` task. The cursor
+does not move.
+
+**Demo.** The **Minimap** option (`EditorToggle::Minimap`) drives
+`set_minimap_enabled`.
+
 ### Scroll-to-Cursor
 
 **Auto-scrolling:** Cursor always stays visible
@@ -1716,7 +1781,7 @@ the `line_height` **field** (which follows the configured font size), not the
 
 ```rust
 pub(crate) fn scroll_to_cursor(&self) -> Task<Message> {
-    let visual_lines = self.visual_lines_cached(self.viewport_width);
+    let visual_lines = self.visual_lines();
     let pos = self.cursors.primary_position();
 
     // Fall back to the logical line only if the position has no visual row
@@ -1961,6 +2026,23 @@ IME candidate window positioning must use fresh cursor coordinates on every fram
 - Display preedit (composition) text with selection
 - Handle multi-character input sequences (e.g., typing "nihon" → 日本)
 
+#### Inline composition layout
+
+**Location:** `canvas_editor/virtual_text.rs` (`ime_preedit_on_line`,
+`line_runs`), `canvas_editor/caches.rs` (`ImeWrap`), `render/canvas.rs`
+
+The active composition (preedit) is laid out *in* the line, not drawn over it.
+It follows the [virtual text](#virtual-text) model: `line_runs` inserts the
+composition before the character at the caret, ahead of any hint on the same
+column. The width pairs returned for the line include it, so the rest of the
+line moves right, wrapping counts it, and the widest-line width grows with it.
+
+To stay local in large documents, the visual-lines cache does not rewrap the
+whole buffer on each IME update. `ImeWrap` (line, column, composition width)
+keys a rewrap of only the rows the composition touches. `draw()` clears both
+canvas layers when the composition moves to another position. Cancelling or
+committing the composition removes it from the layout (#51).
+
 #### Rendering Integration
 
 Character widths are critical for correct visual rendering throughout the editor.
@@ -2111,6 +2193,44 @@ All display-related state is aggregated in `LspOverlayState`:
 | `completion_suppressed` | Prevents re-showing after an item is applied |
 | `completion_position` | Anchor point for the menu |
 
+Two private fields complete it: `hover` (`hover::Hover`: the selectable
+`text_editor::Content`, its formatting runs, the plain text, and the copy
+feedback) and `metadata` (the `LspCompletion` items behind the labels).
+
+**Completion items.** `LspEvent::Completion { items }` carries
+`Vec<LspCompletion>` (`label`, LSP `kind`, `detail`). `parse_completion_items`
+(`protocol.rs`) takes the detail from `labelDetails.detail`, then `detail`, then
+`labelDetails.description`. The host calls `set_completion_items(items, pos)`:
+filtering still works on the labels, and the menu shows a Font Awesome icon
+per kind (`completion_icon`) and the detail beside the label.
+`set_completions(Vec<String>, pos)` remains for hosts without metadata.
+
+**Selectable hover.** `show_hover` parses the markdown, then `Hover::new`
+(`hover.rs`) flattens it into one read-only `text_editor::Content`, with byte
+ranges and formats per line for highlighting. Code blocks keep their code
+style, and the fence markers are never part of the copied text. Iced keeps table cells private, so a hover with a table falls back to
+its source text. The `text_editor` key binding allows only copy, selection,
+movement and unfocus: editing keys are swallowed, so they never reach the
+buffer under the tooltip.
+
+| Message | Host calls | Effect |
+|---|---|---|
+| `HoverAction(action)` | `hover_action` | Applies selection and scrolling; edits are ignored |
+| `HoverCopy` | `copy_hover` (returns a `Task`) | Copies the selection, or the whole text, and starts the checkmark |
+| `HoverCopyExpired(started)` | `finish_hover_copy` | Removes the checkmark if no newer copy started |
+| `HoverMenuHovered(bool)` | `set_hover_menu_hovered` | Tracks the pointer over the copy context menu |
+
+Copy is available with Cmd/Ctrl+C, the right-click menu shown over a
+selection, and the button beside the text. The checkmark comes from a
+`sensor` keyed by the copy `Instant`, which publishes `HoverCopyExpired` after
+two seconds. Hide the tooltip only when `hover_engaged()` is false: the pointer
+can be over the card *or* over its context menu, which iced draws outside the
+card.
+
+Neither `LspOverlayMessage` nor `LspEvent` is `#[non_exhaustive]`: adding a
+variant breaks every host that matches them exhaustively (see the 0.8.0
+entry of `CHANGELOG.md`).
+
 `view_lsp_overlay()` is a generic function parameterised over the application message type `M`. It takes a mapping function `f: impl Fn(LspOverlayMessage) -> M` and renders a `stack![]` of three layers:
 
 1. **Base** — fills the editor viewport
@@ -2171,7 +2291,7 @@ User moves mouse  →  CodeEditor emits MouseHover(point)
 User types char   →  CodeEditor emits CharacterInput
                   →  LspProcessClient sends didChange
                   →  Server replies → LspEvent::Completion { items }
-                  →  App calls overlay.set_completions(items, cursor_pos)
+                  →  App calls overlay.set_completion_items(items, cursor_pos)
                   →  view_lsp_overlay() renders the completion menu
 
 User saves file   →  App calls editor.lsp_request_formatting()
@@ -2748,14 +2868,75 @@ member opts in with `[lints] workspace = true`.
 
 ### Pull Request Process
 
-1. Fork the repository
+`main` is protected by the **Protect main branch** ruleset: every change,
+maintainer changes included, goes through a pull request, and the 3 required
+status checks must pass. Nobody can bypass it, and `git push` to `main` is
+refused with `GH013: Repository rule violations`.
+
+1. Fork the repository (maintainers: a branch in the repository is enough)
 2. Create a feature branch (`git checkout -b feature/my-feature`)
 3. Make your changes with tests
-4. Run full test suite (`cargo test`)
-5. Run linter (`cargo clippy`)
+4. Run full test suite (`cargo test --workspace --all-features`)
+5. Run linter (`cargo clippy --workspace --all-targets --all-features`)
 6. Format code (`cargo fmt`)
 7. Commit with clear message
 8. Push and create pull request
+
+### Publishing a Release
+
+**Script:** `publish_release.sh`. A release runs in two steps, because the
+version bump must reach `main` through a pull request like any other change.
+
+**Before the script.** On `main`, up to date:
+
+1. Bump `version` in `[workspace.package]` of the root `Cargo.toml`. Follow
+   SemVer for 0.x: a breaking change bumps the minor version (0.7.x → 0.8.0),
+   anything else bumps the patch version.
+2. Add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`, below
+   `## [Unreleased]`. This section becomes the release notes. Put breaking
+   changes first, in a `### ⚠️ Breaking changes` subsection, with the migration
+   for each one.
+3. Update the version in the `README.md` install snippets
+   (`iced-code-editor = "X.Y"`) when the minor version changes.
+
+**Step 1 — `./publish_release.sh prepare "Release summary"`**, from `main` or
+from an existing `release/vX.Y.Z` branch:
+
+- checks that the version is new (no `vX.Y.Z` tag) and that the changelog
+  section exists;
+- runs the tests, clippy with `-D warnings`, `cargo semver-checks` against the
+  last version on crates.io, `cargo fmt` and `cargo doc`. `semver-checks` fails
+  when the API changes need a bigger bump than the one chosen;
+- creates `release/vX.Y.Z` when started from `main`, and commits the tracked
+  changes (`git add -u`: new files must be added by hand);
+- pushes the branch and opens the pull request
+  `release: vX.Y.Z - Release summary`, with the changelog section as its
+  body. A pull request that is already open is reused.
+
+More changes can go into the release until the pull request is merged: commit
+on `release/vX.Y.Z` and run `prepare` again (or `git push`). The status checks
+run again.
+
+**Step 2 — `./publish_release.sh publish`**, after the merge:
+
+```bash
+git switch main && git pull
+./publish_release.sh publish
+```
+
+- finds the merged pull request of `release/vX.Y.Z` and requires `HEAD` to be
+  its merge commit, with the same version in `Cargo.toml`. If `main` has moved
+  on, run `git switch --detach <merge commit>` first;
+- runs `cargo publish --dry-run` before anything public;
+- creates the annotated tag `vX.Y.Z` on the merge commit and pushes it (tags
+  are not covered by the ruleset);
+- publishes `iced-code-editor` to crates.io;
+- creates the GitHub release from the tag, with the changelog section as notes;
+- deletes the local `release/vX.Y.Z` branch.
+
+Each public step asks for confirmation. crates.io comes before the GitHub
+release, so a failed publication does not leave a release without its crate.
+Only `iced-code-editor` is published: `demo-app` and `simple-example` are not.
 
 ### Commit messages
 
@@ -2781,8 +2962,9 @@ Where `<scope>` is optional and names the affected area (e.g., `cursor`,
 
 **Breaking changes:** Add `!` after type/scope
 (`fix!: bound the LspEvent queue, dropping events instead of blocking the reader`).
-A breaking change must also be called out in `CHANGELOG.md` under a
-`**BREAKING**` entry, saying what the caller has to change.
+A breaking change must also be called out in `CHANGELOG.md`, in the
+`### ⚠️ Breaking changes` subsection at the top of its version, saying what
+the caller has to change (see [Publishing a Release](#publishing-a-release)).
 
 **Write the subject as a claim about behaviour, not a label for a diff.**
 `fix: navigation closes the undo group, Home/End included` says what is now

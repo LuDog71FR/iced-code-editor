@@ -25,9 +25,6 @@ None
 5. **Code actions / quick fixes**
 6. **Outline / document symbols** (+ breadcrumbs)
 
-### Navigation / UI
-
-7. **Minimap** (overview of entire file & clickable navigation)
 
 ## Performance Improvements
 
